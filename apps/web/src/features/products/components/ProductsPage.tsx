@@ -23,6 +23,8 @@ import './products.css';
 import '../../coupons/components/coupons.css';
 import '../../product-automation/product-automation.css';
 
+const EMPTY_PRODUCTS: NonNullable<ReturnType<typeof useProductsController>['state']['data']>['items'] = [];
+
 export interface ProductsPageProps { api?: ProductsApi; accountsApi?: AccountsApi; automationApi?: ProductAutomationApi; }
 
 export function ProductsPage(props: ProductsPageProps) {
@@ -46,6 +48,7 @@ function AccountProductsPage({ api: providedApi, automationApi: providedAutomati
   const [batchOpen, setBatchOpen] = useState(false);
   const [automationNotice, setAutomationNotice] = useState<string | null>(null);
   const [automationErrorToast, setAutomationErrorToast] = useState<string | null>(null);
+  const [syncCursor, setSyncCursor] = useState<string>();
   const [syncToast, setSyncToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
   const [automationSummaries, setAutomationSummaries] = useState<Record<string, { label: string; detail: string; tone: 'ok' | 'warn' | 'muted' }>>({});
   const { setFilters } = controller;
@@ -53,6 +56,7 @@ function AccountProductsPage({ api: providedApi, automationApi: providedAutomati
 
   useEffect(() => {
     if (!controller.syncError) return;
+    if (controller.syncError.code === 'SYNC_SUPERSEDED') setSyncCursor(undefined);
     setSyncToast({ message: controller.syncError.message, tone: 'error' });
   }, [controller.syncError]);
 
@@ -81,7 +85,7 @@ function AccountProductsPage({ api: providedApi, automationApi: providedAutomati
     setSelectedProductIds([]);
   }, [scopedAccountId, setFilters]);
 
-  const products = controller.state.data?.items ?? [];
+  const products = controller.state.data?.items ?? EMPTY_PRODUCTS;
   const pageData = controller.state.data;
   const contextMissing = !accountsLoading && !accountsError && !currentAccountId;
 
@@ -150,11 +154,14 @@ function AccountProductsPage({ api: providedApi, automationApi: providedAutomati
   return (
     <section className="page-stack products-domain" data-products-domain>
       <article className="card panel products-panel">
-        <ProductToolbar currentAccount={currentAccount} contextLoading={accountsLoading} contextError={accountsError} contextMissing={contextMissing} filters={controller.filters} phase={controller.state.phase} syncing={controller.mutation.phase === 'saving'} selectedCount={selectedProductIds.length} onKeywordChange={controller.setKeyword} onStatusChange={(status) => controller.setFilters((previous) => ({ ...previous, status, page: 1 }))} onRefresh={controller.reload} onSync={async () => {
+        <ProductToolbar currentAccount={currentAccount} contextLoading={accountsLoading} contextError={accountsError} contextMissing={contextMissing} filters={controller.filters} phase={controller.state.phase} continuing={Boolean(syncCursor)} syncing={controller.mutation.phase === 'saving'} selectedCount={selectedProductIds.length} onKeywordChange={controller.setKeyword} onStatusChange={(status) => controller.setFilters((previous) => ({ ...previous, status, page: 1 }))} onRefresh={controller.reload} onSync={async () => {
           if (!currentAccountId) return;
           setSyncToast(null);
-          const result = await controller.syncFromXianyu(currentAccountId);
-          if (result) setSyncToast({ message: describeProductSync(result), tone: 'success' });
+          const result = await controller.syncFromXianyu(currentAccountId, syncCursor);
+          if (result) {
+            setSyncCursor(result.hasMore ? result.nextCursor : undefined);
+            setSyncToast({ message: describeProductSync(result), tone: 'success' });
+          }
         }} onCreate={() => { if (!currentAccountId) return; openProductEditor({ mode: 'create' }); }} onChooseAccount={() => { window.history.pushState({}, '', buildAccountsReauthorizePath()); window.dispatchEvent(new PopStateEvent('popstate')); }} onBatchConfigure={openBatchAutomation} />
         {controller.replyWriteError && <div className="products-inline-error" role="alert">{controller.replyWriteError}</div>}
         {controller.mutation.error && <div className="products-inline-error" role="alert">{controller.mutation.error.message}</div>}

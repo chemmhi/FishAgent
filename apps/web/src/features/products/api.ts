@@ -21,7 +21,7 @@ export interface ProductsApi {
   publishProduct(input: ProductPublishRequest, options?: { idempotencyKey?: string }): Promise<ProductPublishResultVM>;
   previewProduct(input: ProductPublishPreviewRequest, options?: { idempotencyKey?: string }): Promise<ProductPublishPreviewVM>;
   optimizeDescription(input: { accountId: string; title: string; description: string }, options?: { idempotencyKey?: string }): Promise<{ description: string; provider: string; model: string }>;
-  syncFromXianyu(accountId: string, options?: { pageSize?: number; maxPages?: number; idempotencyKey?: string }): Promise<ProductSyncResultVM>;
+  syncFromXianyu(accountId: string, options?: { cursor?: string; pageSize?: number; maxPages?: number; idempotencyKey?: string }): Promise<ProductSyncResultVM>;
 }
 
 export interface ProductKnowledgeBaseActionVM {
@@ -518,8 +518,9 @@ export function createProductsApi(transport: ProductsApiTransport): ProductsApi 
     },
     async syncFromXianyu(accountId, options = {}) {
       const post = requireTransportMethod(transport, 'post');
-      const payload = await post<{ syncRunId: string; accountId: string; fetchedCount: number; createdCount: number; updatedCount: number; skippedLocalDraftCount: number; hasMore: boolean; nextPageNumber?: number; items: ProductPayload[] } | ApiEnvelope<{ syncRunId: string; accountId: string; fetchedCount: number; createdCount: number; updatedCount: number; skippedLocalDraftCount: number; hasMore: boolean; nextPageNumber?: number; items: ProductPayload[] }>>('/api/v1/products/sync', {
+      const payload = await post<{ syncRunId: string; accountId: string; fetchedCount: number; createdCount: number; updatedCount: number; skippedLocalDraftCount: number; hasMore: boolean; nextPageNumber?: number; nextCursor?: string; unchangedCount?: number; items: ProductPayload[] } | ApiEnvelope<{ syncRunId: string; accountId: string; fetchedCount: number; createdCount: number; updatedCount: number; skippedLocalDraftCount: number; hasMore: boolean; nextPageNumber?: number; nextCursor?: string; unchangedCount?: number; items: ProductPayload[] }>>('/api/v1/products/sync', {
         accountId,
+        ...(options.cursor ? { cursor: options.cursor } : {}),
         pageSize: options.pageSize,
         maxPages: options.maxPages,
       }, { headers: { 'Idempotency-Key': options.idempotencyKey ?? idempotencyKey('product-sync') } });

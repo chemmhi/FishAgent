@@ -112,3 +112,26 @@ test('IM owner rechecks the product after socket reconnect; an automatic-deliver
   await im.sendExternalText(adminId, accountId, f.chat.id, 'fulfillment', 'delivery-send', 'trace');
   assert.equal(sent, 1);
 });
+
+test('backlogged inbound lookup is scoped and still respects an intervening human reply outside the latest page', async () => {
+  const f = await fixture();
+  const target = await f.inbound('delayed');
+  // Platform timestamps may be behind: the later manual reply is identified by arrival cursor.
+  const human = await f.store.createMessage({ ...f.scope, conversationId: f.chat.id, direction: 'outbound', senderRole: 'agent', source: 'human', bodyType: 'text', bodyText: 'already handled', createdAt: '2020-01-01T00:00:00Z' });
+  for (let i = 0; i < 201; i++) {
+    await f.store.createMessage({ ...f.scope, conversationId: f.chat.id, direction: 'inbound', senderRole: 'buyer', source: 'system', bodyType: 'text', createdAt: new Date(Date.now() + 60_000 + i).toISOString() });
+  }
+  const page = await f.store.listMessages(f.scope.adminId, f.chat.id, { limit: 200 });
+  assert.ok(!page.items.some(m => m.id === target.inboundMessageId || m.id === human.message.id));
+  const stranger = await f.store.createAdmin({ email: 'other@example.test', passwordHash: 'test', displayName: 'Other' });
+  const otherChat = await f.store.createConversation({ ...f.scope, buyerRef: '7002' });
+  for (const [adminId, conversationId] of [[stranger.id, f.chat.id], [f.scope.adminId, otherChat.id]] as const) {
+    assert.equal(await f.store.getMessageById(adminId, conversationId, target.inboundMessageId), undefined);
+    assert.equal(await f.store.findHumanReplyAfterMessage(adminId, conversationId, target.inboundMessageId), undefined);
+  }
+  assert.equal((await f.store.findHumanReplyAfterMessage(f.scope.adminId, f.chat.id, target.inboundMessageId))?.id, human.message.id);
+  const result = await f.service().processInbound(target);
+  assert.equal(result.inboundMessage.id, target.inboundMessageId);
+  assert.equal(result.run.failureCode, 'AUTO_REPLY_CANCELLED_BY_HUMAN_REPLY');
+  assert.equal(f.counts().sent, 0);
+});

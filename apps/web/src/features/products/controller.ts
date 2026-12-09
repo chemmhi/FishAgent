@@ -7,8 +7,17 @@ import { yuanToMinor } from './product-publish';
 
 const defaultProductsApi = createMockProductsApi();
 
-export function describeProductSync(result: Pick<ProductSyncResultVM, 'createdCount' | 'updatedCount' | 'skippedLocalDraftCount' | 'hasMore'>): string {
-  const summary = `已从闲鱼拉取：新增 ${result.createdCount} 件，更新 ${result.updatedCount} 件，跳过本地草稿 ${result.skippedLocalDraftCount} 件。`;
+// Retain only IDs returned for this page, but never replace a newer row with an older GET.
+export function mergeProductRows<T extends Pick<ProductVM, 'id' | 'configVersion'>>(incoming: T[], displayed: T[]): T[] {
+  const current = new Map(displayed.map(row => [row.id, row]));
+  return incoming.map(row => {
+    const previous = current.get(row.id);
+    return previous && previous.configVersion > row.configVersion ? previous : row;
+  });
+}
+
+export function describeProductSync(result: Pick<ProductSyncResultVM, 'createdCount' | 'updatedCount' | 'skippedLocalDraftCount' | 'hasMore' | 'unchangedCount'>): string {
+  const summary = `已从闲鱼拉取：新增 ${result.createdCount} 件，更新 ${result.updatedCount} 件，${result.unchangedCount ? `未变化 ${result.unchangedCount} 件，` : ''}跳过本地草稿 ${result.skippedLocalDraftCount} 件。`;
   return result.hasMore ? summary + '本次已达到分页上限，尚有商品未拉取。' : summary;
 }
 
@@ -50,6 +59,7 @@ export function toProductsMutationError(error: unknown): ProductMutationError {
   if (status === 409 && code === 'ACCOUNT_REAUTH_REQUIRED') return { code: 'ACCOUNT_REAUTH_REQUIRED', reason: 'REAUTH', message: '闲鱼账号登录态已失效，请先重新登录账号。', retryable: false };
   if (status === 502 || code === 'XIANYU_SYNC_FAILED') return { code: 'SYNC_FAILED', message: '闲鱼商品同步失败，请稍后重试。', retryable: true };
   if (status === 403) return { code: 'FORBIDDEN', message: '当前管理员没有写入商品的权限。', retryable: false };
+  if (code === 'PRODUCT_SYNC_SUPERSEDED') return { code: 'SYNC_SUPERSEDED', message: '同步批次已失效，请重新同步闲鱼。', retryable: true };
   if (status === 409 || code === 'PRODUCT_VERSION_CONFLICT') return { code: 'VERSION_CONFLICT', message: '商品已被其他操作更新，请保留本地草稿后重新加载。', retryable: false };
   if (status === 422) return { code: 'VALIDATION_FAILED', message: '商品字段校验失败，请检查输入。', retryable: false };
   if (error instanceof TypeError) return { code: 'NETWORK_ERROR', message: '商品服务暂时不可用，请检查连接后重试。', retryable: true };
@@ -81,7 +91,7 @@ export interface ProductsController {
   publishProduct: (values: ProductPublishFormValues) => Promise<boolean>;
   previewProduct: (values: Pick<ProductPublishFormValues, 'accountId' | 'title' | 'description' | 'attachments'>) => Promise<ProductPublishPreviewVM>;
   optimizeDescription: (input: { accountId: string; title: string; description: string }) => Promise<string>;
-  syncFromXianyu: (accountId: string) => Promise<ProductSyncResultVM | null>;
+  syncFromXianyu: (accountId: string, cursor?: string) => Promise<ProductSyncResultVM | null>;
   syncError: ProductMutationError | null;
   clearMutation: () => void;
   state: ProductsQueryState;
@@ -110,7 +120,7 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
     try {
       const data = await productsApi.list(filters);
       if (currentRequest !== requestId.current) return;
-      setState({ phase: data.items.length === 0 ? 'empty' : 'success', data, error: null });
+      setState(previous => ({ phase: data.items.length === 0 ? 'empty' : 'success', data: { ...data, items: mergeProductRows(data.items, previous.data?.items ?? []) }, error: null }));
     } catch (error) {
       if (currentRequest !== requestId.current) return;
       const normalized = toProductsLoadError(error);
@@ -296,11 +306,11 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
       return null;
     }
   }, [productsApi, reload]);
-  const syncFromXianyu = useCallback(async (accountId: string) => {
+  const syncFromXianyu = useCallback(async (accountId: string, cursor?: string) => {
     setSyncError(null);
     setMutation({ phase: 'saving', error: null });
     try {
-      const result = await productsApi.syncFromXianyu(accountId);
+      const result = await productsApi.syncFromXianyu(accountId, { cursor });
       setMutation({ phase: 'success', error: null });
       await reload();
       return result;

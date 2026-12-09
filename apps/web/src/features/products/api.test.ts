@@ -262,3 +262,14 @@ describe('products canonical API adapter', () => {
     expect(detail).toMatchObject({ productId: 'product-2', itemId: 'item-2', title: '已保存商品', browseCount: 18, wantCount: 2, detailSyncedAt: '2026-09-22T02:00:00.000Z', images: [{ storageKey: 'products/2/hero.webp', url: 'https://cdn.example/hero.webp', width: 800, height: 600 }] });
   });
 });
+
+it('forwards the server continuation token verbatim', async () => {
+  let body: unknown;
+  const api = createProductsApi({ async get() { throw Error('unexpected GET'); }, async post<T>(_path: string, data?: unknown) {
+    body = data;
+    return { success: true, data: { items: [], hasMore: true, nextCursor: 'token-2', unchangedCount: 3 } } as T;
+  } });
+  const result = await api.syncFromXianyu('account', { cursor: 'token-1' });
+  expect(body).toMatchObject({ accountId: 'account', cursor: 'token-1' });
+  expect(result).toMatchObject({ nextCursor: 'token-2', unchangedCount: 3 });
+});

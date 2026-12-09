@@ -167,6 +167,11 @@ export interface ProductSyncPageResult {
   hasMore: boolean;
 }
 
+export interface ProductSyncWindow { token: string; pageNumber: number; pageSize: number }
+export interface ProductSyncWrite {
+  adminId: string; accountId: string; token: string; items: XianyuProductItem[]; syncedAt: string;
+  next?: ProductSyncWindow;
+}
 export interface ProductSyncResult {
   syncRunId: string;
   accountId: string;
@@ -176,6 +181,8 @@ export interface ProductSyncResult {
   fetchedCount: number;
   createdCount: number;
   updatedCount: number;
+  unchangedCount: number;
+  nextCursor?: string;
   skippedLocalDraftCount: number;
   items: ProductRecord[];
   hasMore: boolean;
@@ -183,7 +190,7 @@ export interface ProductSyncResult {
 }
 
 export interface ProductUpsertResult {
-  action: 'created' | 'updated' | 'skipped_local_draft';
+  action: 'created' | 'updated' | 'unchanged' | 'skipped_local_draft';
   product: ProductRecord;
 }
 
@@ -1581,6 +1588,8 @@ export interface Store {
   listDeliveryRecords(adminId: string, input: { accountId: string; orderNo: string }): Promise<DeliveryRecord[]>;
   getDeliveryRecordByIdempotency(adminId: string, input: { accountId: string; idempotencyKey: string }): Promise<DeliveryRecord | undefined>;
   createDeliveryRecord(input: { adminId: string; orderId: string; orderNo: string; accountId: string; deliveryType: OrderDeliveryType; idempotencyScope: string; idempotencyKey: string; attempt: number; trackingRef?: string }): Promise<DeliveryRecord>;
+  transitionPendingDelivery(input: { adminId: string; accountId: string; orderId: string; recordId: string; target: 'running' | 'cancelled' }): Promise<DeliveryRecord | undefined>;
+  completeKnownDelivery(input: { adminId: string; accountId: string; orderId: string; recordId: string; outboxId: string; workerId: string; externalRef?: string; couponItemId?: string }): Promise<{ record: DeliveryRecord; order: OrderRecord }>;
   updateDeliveryRecord(input: { adminId: string; id: string; status: DeliveryRecordStatus; externalOutcome?: ExternalOutcome; externalRef?: string; couponItemId?: string; trackingRef?: string; deliveredAt?: string; failureCode?: string; failureMessage?: string }): Promise<DeliveryRecord | undefined>;
   createOrder(input: { adminId: string; order: Omit<OrderRecord, 'id' | 'createdAt' | 'updatedAt' | 'configVersion' | 'source'> & { id?: string; createdAt?: string; updatedAt?: string; configVersion?: number; source?: OrderSource } }): Promise<OrderRecord>;
   upsertExternalOrder(input: { adminId: string; accountId: string; item: XianyuOrderItem; syncedAt: string; accountName?: string }): Promise<OrderUpsertResult>;
@@ -1600,6 +1609,8 @@ export interface Store {
   }): Promise<ProductRecord>;
   updateProduct(input: { adminId: string; productId: string; expectedConfigVersion: number; patch: ProductPatch }): Promise<ProductRecord | undefined>;
   upsertExternalProduct(input: { adminId: string; accountId: string; item: XianyuProductItem; syncedAt: string }): Promise<ProductUpsertResult>;
+  productSyncWindow(adminId: string, accountId: string, pageSize: number, cursor?: string): Promise<ProductSyncWindow | undefined>;
+  applyProductSyncWindow(input: ProductSyncWrite): Promise<ProductUpsertResult[] | undefined>;
   resetXianyuListRanks(adminId: string, accountId: string): Promise<void>;
   listCouponBatches(adminId: string, query: CouponBatchListQuery): Promise<CouponBatchListResult>;
   getCouponBatch(adminId: string, batchId: string): Promise<CouponBatchRecord | undefined>;
@@ -1631,6 +1642,8 @@ export interface Store {
   markConversationRead(adminId: string, conversationId: string): Promise<ConversationRecord | undefined>;
   findConversationByExternalRef(adminId: string, accountId: string, externalConversationRef: string): Promise<ConversationRecord | undefined>;
   upsertExternalConversation(input: { adminId: string; accountId: string; externalConversationRef: string; buyerRef: string; buyerDisplayName?: string; buyerAvatarUrl?: string; itemRef?: string; itemTitle?: string; itemImageUrl?: string; unreadCount?: number; lastMessagePreview?: string; lastMessageAt?: string }): Promise<ConversationRecord>;
+  getMessageById(adminId: string, conversationId: string, messageId: string): Promise<MessageRecord | undefined>;
+  findHumanReplyAfterMessage(adminId: string, conversationId: string, messageId: string): Promise<MessageRecord | undefined>;
   listMessages(adminId: string, conversationId: string, query: MessageListQuery): Promise<MessageListResult>;
   listProductKnowledgeBaseMessages(adminId: string, productId: string): Promise<ProductKnowledgeBaseMessageRecord[]>;
   listAutoReplyMessages(adminId: string, conversationId: string, query: AutoReplyMessageListQuery): Promise<AutoReplyMessageListResult>;

@@ -260,7 +260,7 @@ export class AutoReplyService {
     const requestId = input.requestId ?? traceId;
     const conversation = await this.store.getConversation(input.adminId, input.conversationId);
     if (!conversation) throw new Error('CONVERSATION_NOT_FOUND');
-    const inboundMessage = await this.findMessage(input.adminId, input.conversationId, input.inboundMessageId);
+    const inboundMessage = await this.store.getMessageById(input.adminId, input.conversationId, input.inboundMessageId);
     if (!inboundMessage) throw new Error('INBOUND_MESSAGE_NOT_FOUND');
     const inboundProductRef = inboundMessage.productRef ?? conversation.itemRef;
     const productDisabled = (currentRef?: string) => isReplyDisabledForProduct(this.store, input.adminId, conversation.accountId, inboundProductRef, currentRef);
@@ -275,7 +275,7 @@ export class AutoReplyService {
         const recoveredOutboundMessageId = recovered?.outboundMessageIds.at(-1);
         if (recoveredOutboundMessageId) {
           const updated = replay.status === 'persisted' ? replay : await this.store.updateAutoReplyRun(replay.id, { status: 'persisted', decision: 'replied', senderOutcome: 'known_success', outboundMessageId: recoveredOutboundMessageId });
-          return { run: updated ?? replay, inboundMessage, outboundMessage: await this.findMessage(input.adminId, input.conversationId, recoveredOutboundMessageId) };
+          return { run: updated ?? replay, inboundMessage, outboundMessage: await this.store.getMessageById(input.adminId, input.conversationId, recoveredOutboundMessageId) };
         }
         // Already persisted sends are history; blocking remaining jobs must not rewrite that fact.
         const updated = replay.status === 'persisted' ? replay : await this.store.updateAutoReplyRun(replay.id, { status: 'skipped', decision: 'skipped', failureCode: suppression, riskFlags: suppression === XIANYU_SYSTEM_USER_IGNORED ? [...new Set([...replay.riskFlags, 'xianyu_system_message'])] : replay.riskFlags });
@@ -289,7 +289,7 @@ export class AutoReplyService {
             const updated = replay.status === 'persisted'
               ? replay
               : await this.store.updateAutoReplyRun(replay.id, { status: 'persisted', decision: 'replied', senderOutcome: recovered.senderOutcome ?? 'known_success', outboundMessageId: recoveredOutboundMessageId, eventPayload: { input: { kind: 'outbox_recovery' }, output: { recovered: true, outboundMessageId: recoveredOutboundMessageId } } });
-            return { run: updated ?? replay, inboundMessage, outboundMessage: await this.findMessage(input.adminId, input.conversationId, recoveredOutboundMessageId) };
+            return { run: updated ?? replay, inboundMessage, outboundMessage: await this.store.getMessageById(input.adminId, input.conversationId, recoveredOutboundMessageId) };
           }
         } catch {
           // A replay must remain idempotent even if recovery is temporarily unavailable.
@@ -440,7 +440,7 @@ export class AutoReplyService {
               break;
             }
             await existingWindow.promise;
-            const humanReply = await this.findHumanReplyAfterMessage(input.adminId, conversation.id, inboundMessage.id);
+            const humanReply = await this.store.findHumanReplyAfterMessage(input.adminId, conversation.id, inboundMessage.id);
             if (humanReply) {
               const failureCode = 'AUTO_REPLY_CANCELLED_BY_HUMAN_REPLY';
               const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode, riskFlags: [...classification.riskFlags, 'human_reply_during_send_delay'], eventPayload: {
@@ -508,7 +508,7 @@ export class AutoReplyService {
             break;
           }
           await existingTask.promise;
-          const humanReply = await this.findHumanReplyAfterMessage(input.adminId, conversation.id, inboundMessage.id);
+          const humanReply = await this.store.findHumanReplyAfterMessage(input.adminId, conversation.id, inboundMessage.id);
           if (humanReply) {
             const failureCode = 'AUTO_REPLY_CANCELLED_BY_HUMAN_REPLY';
             const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode, riskFlags: [...classification.riskFlags, 'human_reply_during_active_generation'], eventPayload: {
@@ -529,7 +529,7 @@ export class AutoReplyService {
           }
         }
         await new Promise((resolve) => setTimeout(resolve, ACTIVE_GENERATION_COALESCE_MS));
-        const humanDuringAggregation = await this.findHumanReplyAfterMessage(input.adminId, conversation.id, inboundMessage.id);
+        const humanDuringAggregation = await this.store.findHumanReplyAfterMessage(input.adminId, conversation.id, inboundMessage.id);
         if (humanDuringAggregation) {
           const failureCode = 'AUTO_REPLY_CANCELLED_BY_HUMAN_REPLY';
           const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode, riskFlags: [...classification.riskFlags, 'human_reply_during_active_generation'], eventPayload: {
@@ -635,7 +635,7 @@ export class AutoReplyService {
         for (let attempt = 0; attempt < 3; attempt += 1) {
           generatedReply = normalizeGeneratedReply(await runtime.generator.generate({ adminId: input.adminId, context, classification, observe: observeGenerator, runId: run.id, traceId, signal: deadline.signal, deadlineAt: deadline.deadlineAt }));
           if (deadline.signal.aborted) throw new AutoReplyDeadlineError('model_generation');
-          const humanAfterGeneration = await this.findHumanReplyAfterMessage(input.adminId, conversation.id, inboundMessage.id);
+          const humanAfterGeneration = await this.store.findHumanReplyAfterMessage(input.adminId, conversation.id, inboundMessage.id);
           if (humanAfterGeneration) {
             const failureCode = 'AUTO_REPLY_CANCELLED_BY_HUMAN_REPLY';
             const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode, riskFlags: [...classification.riskFlags, 'human_reply_during_generation'], eventPayload: {
@@ -765,7 +765,7 @@ export class AutoReplyService {
             return { run: updated ?? run, inboundMessage, classification, context, repair };
           }
         }
-        const humanBeforeSend = await this.findHumanReplyAfterMessage(input.adminId, conversation.id, inboundMessage.id);
+        const humanBeforeSend = await this.store.findHumanReplyAfterMessage(input.adminId, conversation.id, inboundMessage.id);
         if (humanBeforeSend) {
           const failureCode = 'AUTO_REPLY_CANCELLED_BY_HUMAN_REPLY';
           const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode, riskFlags: [...classification.riskFlags, 'human_reply_during_send'], eventPayload: {
@@ -802,7 +802,7 @@ export class AutoReplyService {
         lastOutcome = sent.outcome;
         lastExternalMessageRef = sent.externalMessageRef;
         if (sent.outcome === 'known_failure' || sent.outcome === 'unknown') throw new Error(sent.outcome === 'unknown' ? 'AUTO_REPLY_SEND_UNKNOWN' : 'AUTO_REPLY_SEND_FAILED');
-        const humanDuringSend = await this.findHumanReplyAfterMessage(input.adminId, conversation.id, inboundMessage.id);
+        const humanDuringSend = await this.store.findHumanReplyAfterMessage(input.adminId, conversation.id, inboundMessage.id);
         if (humanDuringSend) {
           const failureCode = 'AUTO_REPLY_CANCELLED_BY_HUMAN_REPLY';
           const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode, riskFlags: [...classification.riskFlags, 'human_reply_during_send'], eventPayload: {
@@ -839,7 +839,7 @@ export class AutoReplyService {
         buyer,
         payload: { status: 'persisted', decision: 'replied', intent: classification.intent, senderOutcome: lastOutcome, outboundMessageId: lastOutboundMessageId, segmentCount: segments.length, reply, contextDigest, replyDigest },
       });
-      return { run: updated ?? run, inboundMessage, outboundMessage: lastOutboundMessageId ? await this.findMessage(input.adminId, input.conversationId, lastOutboundMessageId) : undefined, classification, context, repair };
+      return { run: updated ?? run, inboundMessage, outboundMessage: lastOutboundMessageId ? await this.store.getMessageById(input.adminId, input.conversationId, lastOutboundMessageId) : undefined, classification, context, repair };
     } catch (error) {
       const failureCode = toFailureCode(error);
       if (failureCode === PRODUCT_AUTO_REPLY_DISABLED) {
@@ -967,7 +967,7 @@ export class AutoReplyService {
   }
 
   private async waitForHumanReplyOrDelay(adminId: string, conversationId: string, afterMessageId: string, delayMs: number, signal?: AbortSignal): Promise<MessageRecord | undefined> {
-    const existing = await this.findHumanReplyAfterMessage(adminId, conversationId, afterMessageId);
+    const existing = await this.store.findHumanReplyAfterMessage(adminId, conversationId, afterMessageId);
     if (existing || delayMs <= 0) return existing;
     return new Promise<MessageRecord | undefined>((resolve) => {
       let settled = false;
@@ -979,7 +979,7 @@ export class AutoReplyService {
         if (timer) clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
         unsubscribe?.();
-        void this.findHumanReplyAfterMessage(adminId, conversationId, afterMessageId).then(resolve).catch(() => resolve(undefined));
+        void this.store.findHumanReplyAfterMessage(adminId, conversationId, afterMessageId).then(resolve).catch(() => resolve(undefined));
       };
       const onAbort = () => finish();
       timer = setTimeout(finish, delayMs);
@@ -987,7 +987,7 @@ export class AutoReplyService {
       unsubscribe = this.messages.realtime.subscribe(conversationId, (event) => {
         const message = event.payload.message as { direction?: string; source?: string; createdAt?: string } | undefined;
         if (message?.direction !== 'outbound' || message.source !== 'human') return;
-        void this.findHumanReplyAfterMessage(adminId, conversationId, afterMessageId).then((humanReply) => {
+        void this.store.findHumanReplyAfterMessage(adminId, conversationId, afterMessageId).then((humanReply) => {
           if (humanReply) finish();
         }).catch(() => undefined);
       });
@@ -1106,37 +1106,6 @@ export class AutoReplyService {
       limit: 50,
     });
     return result.items;
-  }
-
-  private async findMessage(adminId: string, conversationId: string, messageId: string): Promise<MessageRecord | undefined> {
-    const result = await this.store.listMessages(adminId, conversationId, { limit: 200 });
-    return result.items.find((message) => message.id === messageId);
-  }
-
-  private async findHumanReplyAfterMessage(adminId: string, conversationId: string, afterMessageId: string): Promise<MessageRecord | undefined> {
-    const result = await this.store.listMessages(adminId, conversationId, { limit: 200 });
-    const events = await this.store.listConversationEvents(adminId, conversationId, 0, 500);
-    const anchorEvent = events.find((event) => {
-      const message = event.payload?.message as { id?: unknown } | undefined;
-      return message?.id === afterMessageId;
-    });
-    if (anchorEvent) {
-      const humanMessageIds = new Set(events
-        .filter((event) => event.cursor > anchorEvent.cursor)
-        .map((event) => event.payload?.message as { id?: unknown; direction?: unknown; senderRole?: unknown; source?: unknown } | undefined)
-        .filter((message) => typeof message?.id === 'string' && message.direction === 'outbound' && message.senderRole === 'agent' && message.source === 'human')
-        .map((message) => message!.id as string));
-      const eventHuman = result.items.find((message) => humanMessageIds.has(message.id));
-      if (eventHuman) return eventHuman;
-      return undefined;
-    }
-    const anchorMessage = result.items.find((message) => message.id === afterMessageId);
-    const anchorCreatedAt = anchorMessage ? Date.parse(anchorMessage.createdAt) : Number.NEGATIVE_INFINITY;
-    return result.items.find((message) => {
-      if (message.direction !== 'outbound' || message.senderRole !== 'agent' || message.source !== 'human') return false;
-      const createdAt = Date.parse(message.createdAt);
-      return !Number.isFinite(anchorCreatedAt) || !Number.isFinite(createdAt) || createdAt >= anchorCreatedAt;
-    });
   }
 
   private async recordAudit(adminId: string, accountId: string, runId: string, requestId: string, traceId: string, payload: unknown): Promise<void> {

@@ -62,6 +62,8 @@ export interface ProductSyncResultVM {
   skippedLocalDraftCount: number;
   hasMore: boolean;
   nextPageNumber?: number;
+  nextCursor?: string;
+  unchangedCount?: number;
   items: ProductVM[];
 }
 
@@ -99,7 +101,7 @@ export interface ProductPublishMeta {
 }
 
 export interface ProductMutationError {
-  code: 'FORBIDDEN' | 'VERSION_CONFLICT' | 'VALIDATION_FAILED' | 'NETWORK_ERROR' | 'ACCOUNT_REAUTH_REQUIRED' | 'SYNC_FAILED' | 'UNKNOWN';
+  code: 'SYNC_SUPERSEDED' | 'FORBIDDEN' | 'VERSION_CONFLICT' | 'VALIDATION_FAILED' | 'NETWORK_ERROR' | 'ACCOUNT_REAUTH_REQUIRED' | 'SYNC_FAILED' | 'UNKNOWN';
   message: string;
   retryable: boolean;
   reason?: 'SLIDER_VALIDATION' | 'REAUTH';
