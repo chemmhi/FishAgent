@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createMockProductsApi, type ProductsApi } from './api';
-import type { ProductDetailState, ProductDraftInput, ProductDraftPatch, ProductFilters, ProductMutationError, ProductsLoadError, ProductsQueryState, ProductVM, XianyuDetailState } from './types';
+import type { ProductDetailState, ProductDraftInput, ProductDraftPatch, ProductFilters, ProductSyncResultVM, ProductMutationError, ProductsLoadError, ProductsQueryState, ProductVM, XianyuDetailState } from './types';
 import type { ProductPublishFormValues } from './product-publish';
 import type { ProductPublishPreviewVM } from './api';
 import { yuanToMinor } from './product-publish';
 
 const defaultProductsApi = createMockProductsApi();
+
+export function describeProductSync(result: Pick<ProductSyncResultVM, 'createdCount' | 'updatedCount' | 'skippedLocalDraftCount' | 'hasMore'>): string {
+  const summary = `已从闲鱼拉取：新增 ${result.createdCount} 件，更新 ${result.updatedCount} 件，跳过本地草稿 ${result.skippedLocalDraftCount} 件。`;
+  return result.hasMore ? summary + '本次已达到分页上限，尚有商品未拉取。' : summary;
+}
 
 export function toProductsLoadError(error: unknown): ProductsLoadError {
   const status = typeof error === 'object' && error && 'status' in error ? Number((error as { status?: unknown }).status) : undefined;
@@ -68,13 +73,15 @@ export interface ProductsController {
   closeXianyuDetail: () => void;
   createDraft: (input: ProductDraftInput) => Promise<ProductVM | null>;
   updateDraft: (productId: string, patch: ProductDraftPatch, configVersion: number) => Promise<ProductVM | null>;
+  setAutoReplyEnabled: (product: ProductVM, enabled: boolean) => Promise<void>;
+  replyWriteError: string | null;
   updateKnowledgeBase: (product: ProductVM, knowledgeBase: string) => Promise<ProductVM | null>;
   generateKnowledgeBaseFromConversations: (product: ProductVM) => Promise<import('./api').ProductKnowledgeBaseActionVM | null>;
   optimizeKnowledgeBase: (product: ProductVM) => Promise<import('./api').ProductKnowledgeBaseActionVM | null>;
   publishProduct: (values: ProductPublishFormValues) => Promise<boolean>;
   previewProduct: (values: Pick<ProductPublishFormValues, 'accountId' | 'title' | 'description' | 'attachments'>) => Promise<ProductPublishPreviewVM>;
   optimizeDescription: (input: { accountId: string; title: string; description: string }) => Promise<string>;
-  syncFromXianyu: (accountId: string) => Promise<boolean>;
+  syncFromXianyu: (accountId: string) => Promise<ProductSyncResultVM | null>;
   syncError: ProductMutationError | null;
   clearMutation: () => void;
   state: ProductsQueryState;
@@ -90,6 +97,7 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
   const [detail, setDetail] = useState<ProductDetailState>({ phase: 'idle', data: null, error: null });
   const [xianyuDetail, setXianyuDetail] = useState<XianyuDetailState>({ phase: 'idle', data: null, error: null });
   const [mutation, setMutation] = useState<ProductsMutationState>({ phase: 'idle', error: null });
+  const [replyWriteError, setReplyWriteError] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<ProductMutationError | null>(null);
   const requestId = useRef(0);
   const detailRequestId = useRef(0);
@@ -223,6 +231,19 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
       return null;
     }
   }, [productsApi, reload]);
+  const setAutoReplyEnabled = useCallback(async (product: ProductVM, enabled: boolean) => {
+    setReplyWriteError(null);
+    try {
+      const saved = await productsApi.setAutoReplyEnabled(product.id, { accountId: product.accountId, configVersion: product.configVersion, enabled });
+      setState((current) => current.data ? {
+        ...current, data: { ...current.data, items: current.data.items.map((row) => row.id === saved.id && row.configVersion <= saved.configVersion ? saved : row) },
+      } : current);
+      setDetail((current) => current.data?.id === saved.id && current.data.configVersion <= saved.configVersion ? { ...current, data: saved } : current);
+    } catch (error) {
+      const failure = toProductsMutationError(error);
+      setReplyWriteError(`「${product.title}」自动回复未保存：${failure.code === 'VERSION_CONFLICT' ? '商品已被更新，请刷新列表后重试。' : failure.message}`);
+    }
+  }, [productsApi]);
   const updateKnowledgeBase = useCallback(async (product: NonNullable<ProductDetailState['data']>, knowledgeBase: string) => {
     setMutation({ phase: 'saving', error: null });
     try {
@@ -279,18 +300,18 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
     setSyncError(null);
     setMutation({ phase: 'saving', error: null });
     try {
-      await productsApi.syncFromXianyu(accountId);
+      const result = await productsApi.syncFromXianyu(accountId);
       setMutation({ phase: 'success', error: null });
       await reload();
-      return true;
+      return result;
     } catch (error) {
       const normalized = toProductsMutationError(error);
       setSyncError(normalized);
       setMutation({ phase: 'error', error: normalized });
-      return false;
+      return null;
     }
   }, [productsApi, reload]);
   const clearMutation = useCallback(() => setMutation({ phase: 'idle', error: null }), []);
 
-  return { filters, setFilters, setKeyword, reload, openProduct, closeProduct, openXianyuDetail, syncXianyuDetail, closeXianyuDetail, createDraft, updateDraft, updateKnowledgeBase, generateKnowledgeBaseFromConversations, optimizeKnowledgeBase, publishProduct, previewProduct, optimizeDescription, syncFromXianyu, syncError, clearMutation, state, detail, xianyuDetail, mutation };
+  return { filters, setFilters, setKeyword, reload, openProduct, closeProduct, openXianyuDetail, syncXianyuDetail, closeXianyuDetail, createDraft, updateDraft, setAutoReplyEnabled, replyWriteError, updateKnowledgeBase, generateKnowledgeBaseFromConversations, optimizeKnowledgeBase, publishProduct, previewProduct, optimizeDescription, syncFromXianyu, syncError, clearMutation, state, detail, xianyuDetail, mutation };
 }

@@ -479,6 +479,18 @@ export class PostgresStore implements Store {
       try { if (artifactsLocked) await client.query('select pg_advisory_unlock(hashtextextended($1,0))', [`account-data:${accountId}`]); } finally { client.release(); }
     }
   }
+  async isProductAutoReplyEnabled(adminId: string, accountId: string, productRef: string): Promise<boolean> {
+    const result = await this.pool.query(`select not exists (
+        select 1 from products.products p where p.account_id = scope.account_id and not p.auto_reply_enabled
+          and (p.id::text = $3 or p.external_product_ref = $3
+            or (p.attributes_json #> '{xianyu,externalProductRefs}') @> jsonb_build_array($3::text))
+      ) as enabled from auth.account_scopes scope join accounts.accounts a on a.id = scope.account_id
+      where scope.admin_id = $1 and scope.account_id = $2 and scope.status = 'active'
+        and (scope.expires_at is null or scope.expires_at > now()) and a.status <> 'disabled' limit 1`,
+      [adminId, accountId, productRef.trim()]);
+    if (!result.rows[0]) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
+    return result.rows[0].enabled === true;
+  }
   async listProducts(adminId: string, query: ProductListQuery): Promise<ProductListResult> {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
@@ -1166,6 +1178,7 @@ export class PostgresStore implements Store {
     const fields: string[] = [];
     const values: unknown[] = [input.productId, input.expectedConfigVersion];
     const add = (column: string, value: unknown) => { values.push(value); fields.push(`${column}=$${values.length}`); };
+    if (input.patch.autoReplyEnabled !== undefined) add('auto_reply_enabled', input.patch.autoReplyEnabled);
     if (input.patch.title !== undefined) add('title', input.patch.title);
     if (input.patch.description !== undefined) add('description', input.patch.description);
     if (input.patch.categoryCode !== undefined) add('category_code', input.patch.categoryCode);
@@ -1191,8 +1204,10 @@ export class PostgresStore implements Store {
       await client.query('begin');
       const existingResult = await client.query(`select id,source,status,attributes_json,external_product_ref
         from products.products
-        where account_id=$1 and external_product_ref = any($2::text[])
-        order by (external_product_ref=$3) desc, updated_at desc, id
+        where account_id=$1 and (external_product_ref = any($2::text[])
+          or (attributes_json #> '{xianyu,externalProductRefs}') ?| $2::text[])
+        order by (external_product_ref=$3) desc nulls last,
+          (external_product_ref = any($2::text[])) desc nulls last, updated_at desc, id
         limit 1 for update`, [input.accountId, knownRefs, input.item.externalProductRef]);
       const existing = existingResult.rows[0] as Row | undefined;
       if (existing && String(existing.source ?? 'local') === 'local' && String(existing.status) === 'draft') {
@@ -1696,7 +1711,7 @@ export class PostgresStore implements Store {
   }
   async listAutoReplyMessages(adminId: string, conversationId: string, query: AutoReplyMessageListQuery): Promise<AutoReplyMessageListResult> {
     const limit = Math.min(50, Math.max(1, query.limit ?? 20));
-    const result = await this.pool.query(`select m.id,m.direction,m.sender_role,m.body_type,m.body_text,m.body_ref
+    const result = await this.pool.query(`select m.id,m.direction,m.sender_role,m.body_type,m.body_text,m.body_ref,m.product_ref
       from messages.messages m
       where m.conversation_id=$2
         and exists (select 1 from messages.conversations c join auth.account_scopes scope on scope.account_id=c.account_id
@@ -2756,7 +2771,7 @@ export class PostgresStore implements Store {
   }
   private toProduct(row: Row): ProductRecord {
     const attributes = row.attributes_json && typeof row.attributes_json === 'object' && !Array.isArray(row.attributes_json) ? row.attributes_json as Record<string, unknown> : {};
-    return { id: String(row.id), accountId: String(row.account_id), externalProductRef: row.external_product_ref ? String(row.external_product_ref) : undefined, title: String(row.title), description: row.description ? String(row.description) : undefined, categoryCode: row.category_code ? String(row.category_code) : undefined, attributes: { ...attributes }, defaultReplyTemplate: row.default_reply_template ? String(row.default_reply_template) : undefined, knowledgeBase: row.knowledge_base ? String(row.knowledge_base) : undefined, configVersion: Number(row.config_version ?? 1), priceMinor: row.price_minor === null || row.price_minor === undefined ? undefined : Number(row.price_minor), status: row.status as ProductRecord['status'], source: (row.source ?? 'local') as ProductRecord['source'], lastSyncedAt: iso(row.last_synced_at), xianyuUpdatedAt: iso(row.xianyu_updated_at), xianyuListRank: row.xianyu_list_rank === null || row.xianyu_list_rank === undefined ? undefined : Number(row.xianyu_list_rank), sourcePayloadDigest: row.source_payload_digest ? String(row.source_payload_digest) : undefined, createdAt: new Date(String(row.created_at)).toISOString(), updatedAt: new Date(String(row.updated_at)).toISOString(), skuCount: Number(row.sku_count ?? 0), assetCount: Number(row.asset_count ?? 0), couponBatches: this.toProductCouponBatches(row.coupon_batches) };
+    return { id: String(row.id), accountId: String(row.account_id), externalProductRef: row.external_product_ref ? String(row.external_product_ref) : undefined, title: String(row.title), description: row.description ? String(row.description) : undefined, categoryCode: row.category_code ? String(row.category_code) : undefined, attributes: { ...attributes }, autoReplyEnabled: row.auto_reply_enabled === true, defaultReplyTemplate: row.default_reply_template ? String(row.default_reply_template) : undefined, knowledgeBase: row.knowledge_base ? String(row.knowledge_base) : undefined, configVersion: Number(row.config_version ?? 1), priceMinor: row.price_minor === null || row.price_minor === undefined ? undefined : Number(row.price_minor), status: row.status as ProductRecord['status'], source: (row.source ?? 'local') as ProductRecord['source'], lastSyncedAt: iso(row.last_synced_at), xianyuUpdatedAt: iso(row.xianyu_updated_at), xianyuListRank: row.xianyu_list_rank === null || row.xianyu_list_rank === undefined ? undefined : Number(row.xianyu_list_rank), sourcePayloadDigest: row.source_payload_digest ? String(row.source_payload_digest) : undefined, createdAt: new Date(String(row.created_at)).toISOString(), updatedAt: new Date(String(row.updated_at)).toISOString(), skuCount: Number(row.sku_count ?? 0), assetCount: Number(row.asset_count ?? 0), couponBatches: this.toProductCouponBatches(row.coupon_batches) };
   }
   private toAutoReplyProduct(row: Row): AutoReplyProductContext {
     return {
@@ -2793,6 +2808,7 @@ export class PostgresStore implements Store {
   }
   private toAutoReplyMessage(row: Row): AutoReplyMessageContext {
     return {
+      ...(row.product_ref ? { productRef: String(row.product_ref) } : {}),
       messageId: row.id ? String(row.id) : undefined,
       direction: row.direction as AutoReplyMessageContext['direction'],
       senderRole: row.sender_role as AutoReplyMessageContext['senderRole'],

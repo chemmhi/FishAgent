@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { toProductsLoadError, toProductsMutationError } from './controller';
+import { describeProductSync, toProductsLoadError, toProductsMutationError } from './controller';
+
+it('reports pull counts and flags partial syncs without implying writeback', () => {
+  const counts = { createdCount: 1, updatedCount: 2, skippedLocalDraftCount: 3, hasMore: false };
+  expect(describeProductSync(counts)).toBe('已从闲鱼拉取：新增 1 件，更新 2 件，跳过本地草稿 3 件。');
+  expect(describeProductSync({ ...counts, hasMore: true })).toContain('尚有商品未拉取');
+});
 
 describe('products controller error boundary', () => {
   it('maps permission failures to a non-retryable forbidden state', () => {

@@ -1,6 +1,7 @@
 import type { AutoReplyDecision, AutoReplyOrderContext, AutoReplyProductContext, AutoReplyRunRecord, AutoReplyRunStage, AutoReplyRunStatus, AutoReplyRunUpdate, ConversationRecord, MessageRecord, Store } from './domain.js';
 import type { MessageService } from './messages.js';
 import { digestJson } from './security.js';
+import { PRODUCT_AUTO_REPLY_DISABLED, isReplyDisabledForProduct } from './auto-reply-product-gate.js';
 import { assertXianyuSystemUserPoolReady, isXianyuSystemUser, XIANYU_SYSTEM_USER_IGNORED } from './xianyu-system-users.js';
 import type { AutoReplyRepairCandidateResult, AutoReplyRepairRuntime } from './auto-reply-repair-runtime.js';
 import type { AutoReplyGodViewSink } from './auto-reply-god-view.js';
@@ -72,6 +73,8 @@ export interface AutoReplySendInput {
   runId?: string;
   inboundMessageId?: string;
   productRef?: string;
+  /** Exact listing identity for policy checks; never a fuzzy context match. */
+  inboundProductRef?: string;
   riskFlags?: string[];
   segmentIndex?: number;
   segmentCount?: number;
@@ -259,11 +262,15 @@ export class AutoReplyService {
     if (!conversation) throw new Error('CONVERSATION_NOT_FOUND');
     const inboundMessage = await this.findMessage(input.adminId, input.conversationId, input.inboundMessageId);
     if (!inboundMessage) throw new Error('INBOUND_MESSAGE_NOT_FOUND');
+    const inboundProductRef = inboundMessage.productRef ?? conversation.itemRef;
+    const productDisabled = (currentRef?: string) => isReplyDisabledForProduct(this.store, input.adminId, conversation.accountId, inboundProductRef, currentRef);
     const inputDigest = digestJson({ inboundMessageId: inboundMessage.id, bodyType: inboundMessage.bodyType, bodyText: inboundMessage.bodyText ?? '' });
     const replay = await this.store.findAutoReplyRunByInboundMessage(input.adminId, inboundMessage.id);
     if (replay) {
-      if (isXianyuSystemUser(conversation.buyerRef)) {
-        await this.sender.suppressRun?.({ adminId: input.adminId, runId: replay.id, reason: XIANYU_SYSTEM_USER_IGNORED });
+      const suppression = isXianyuSystemUser(conversation.buyerRef) ? XIANYU_SYSTEM_USER_IGNORED
+        : await productDisabled() ? PRODUCT_AUTO_REPLY_DISABLED : undefined;
+      if (suppression) {
+        await this.sender.suppressRun?.({ adminId: input.adminId, runId: replay.id, reason: suppression });
         const recovered = await this.sender.recoverRun?.({ adminId: input.adminId, runId: replay.id });
         const recoveredOutboundMessageId = recovered?.outboundMessageIds.at(-1);
         if (recoveredOutboundMessageId) {
@@ -271,7 +278,7 @@ export class AutoReplyService {
           return { run: updated ?? replay, inboundMessage, outboundMessage: await this.findMessage(input.adminId, input.conversationId, recoveredOutboundMessageId) };
         }
         // Already persisted sends are history; blocking remaining jobs must not rewrite that fact.
-        const updated = replay.status === 'persisted' ? replay : await this.store.updateAutoReplyRun(replay.id, { status: 'skipped', decision: 'skipped', failureCode: XIANYU_SYSTEM_USER_IGNORED, riskFlags: [...new Set([...replay.riskFlags, 'xianyu_system_message'])] });
+        const updated = replay.status === 'persisted' ? replay : await this.store.updateAutoReplyRun(replay.id, { status: 'skipped', decision: 'skipped', failureCode: suppression, riskFlags: suppression === XIANYU_SYSTEM_USER_IGNORED ? [...new Set([...replay.riskFlags, 'xianyu_system_message'])] : replay.riskFlags });
         return { run: updated ?? replay, inboundMessage };
       }
       if (this.sender.recoverRun) {
@@ -297,6 +304,7 @@ export class AutoReplyService {
     let activeGenerationTask: ActiveGenerationTask | undefined;
     let deadline: AutoReplyDeadline | undefined;
     let agentTakeoverActive = false;
+    let lastOutboundMessageId: string | undefined;
     try {
       run = await this.store.createAutoReplyRun({ adminId: input.adminId, accountId: conversation.accountId, conversationId: conversation.id, inboundMessageId: inboundMessage.id, intent: 'pending', decision: 'skipped', status: 'received', inputDigest });
     } catch (error) {
@@ -361,6 +369,10 @@ export class AutoReplyService {
       assertXianyuSystemUserPoolReady();
       if (isXianyuSystemUser(conversation.buyerRef)) {
         const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode: XIANYU_SYSTEM_USER_IGNORED, riskFlags: ['xianyu_system_message'] });
+        return { run: updated ?? run, inboundMessage };
+      }
+      if (await productDisabled()) {
+        const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode: PRODUCT_AUTO_REPLY_DISABLED });
         return { run: updated ?? run, inboundMessage };
       }
       const runtime = await this.resolveRuntimeOptions(input.adminId, conversation.accountId);
@@ -737,7 +749,6 @@ export class AutoReplyService {
         } });
         return { run: updated ?? run, inboundMessage, classification, context, repair };
       }
-      let lastOutboundMessageId: string | undefined;
       let lastOutcome: Awaited<ReturnType<AutoReplySender['send']>>['outcome'] = 'simulated';
       let lastExternalMessageRef: string | undefined;
       for (let index = 0; index < segments.length; index += 1) {
@@ -773,8 +784,13 @@ export class AutoReplyService {
           const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode: XIANYU_SYSTEM_USER_IGNORED, riskFlags: [...classification.riskFlags, 'xianyu_system_message'], outboundMessageId: lastOutboundMessageId });
           return { run: updated ?? run, inboundMessage, classification, context, repair };
         }
+        if (await productDisabled(currentConversation?.itemRef !== conversation.itemRef ? currentConversation?.itemRef : undefined)) {
+          await this.sender.suppressRun?.({ adminId: input.adminId, runId: run.id, reason: PRODUCT_AUTO_REPLY_DISABLED });
+          const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode: PRODUCT_AUTO_REPLY_DISABLED, outboundMessageId: lastOutboundMessageId });
+          return { run: updated ?? run, inboundMessage, classification, context, repair };
+        }
         const sendRequestId = segments.length > 1 ? `${requestId}:segment:${index + 1}` : requestId;
-        const sent = await withAbort(this.sender.send({ adminId: input.adminId, accountId: conversation.accountId, requestId: sendRequestId, conversation, recipientRef: conversation.buyerRef, text: segment, mode: runtime.sendMode, traceId, runId: run.id, inboundMessageId: inboundMessage.id, productRef: context.product?.id, riskFlags: classification.riskFlags, segmentIndex: index, segmentCount: segments.length }), deadline.signal, 'send_wait');
+        const sent = await withAbort(this.sender.send({ adminId: input.adminId, accountId: conversation.accountId, requestId: sendRequestId, conversation, recipientRef: conversation.buyerRef, text: segment, mode: runtime.sendMode, traceId, runId: run.id, inboundMessageId: inboundMessage.id, inboundProductRef, productRef: context.product?.id, riskFlags: classification.riskFlags, segmentIndex: index, segmentCount: segments.length }), deadline.signal, 'send_wait');
         await this.godView?.emit({
           phase: 'send',
           event: 'send.result',
@@ -826,6 +842,11 @@ export class AutoReplyService {
       return { run: updated ?? run, inboundMessage, outboundMessage: lastOutboundMessageId ? await this.findMessage(input.adminId, input.conversationId, lastOutboundMessageId) : undefined, classification, context, repair };
     } catch (error) {
       const failureCode = toFailureCode(error);
+      if (failureCode === PRODUCT_AUTO_REPLY_DISABLED) {
+        await this.sender.suppressRun?.({ adminId: input.adminId, runId: run.id, reason: failureCode });
+        const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode, outboundMessageId: lastOutboundMessageId });
+        return { run: updated ?? run, inboundMessage };
+      }
       const progress = timeoutProgress(error);
       const timeoutMeta = error && typeof error === 'object'
         ? { origin: (error as { origin?: unknown }).origin, timeoutPhase: (error as { timeoutPhase?: unknown }).timeoutPhase }
@@ -990,17 +1011,23 @@ export class AutoReplyService {
       const message = allMessages[index]!;
       if (message.direction === 'outbound' && message.senderRole === 'agent' && (message.source === 'ai' || message.source === 'human')) latestAgentReplyIndex = index;
     }
+    // A chat can move between listings. Don't let a delayed reply to item A
+    // absorb messages for item B (including one for which replies were disabled).
+    const itemRef = inboundMessage.productRef ?? conversation.itemRef;
+    const sameListing = (ref?: string) => !ref || ref === itemRef;
     const pendingBuyerMessages = allMessages
       .slice(latestAgentReplyIndex + 1)
+      .filter(message => sameListing(message.productRef))
       .filter((message) => message.direction === 'inbound' && message.senderRole === 'buyer' && Boolean(message.bodyText?.trim() || message.bodyRef))
       .map((message) => ({ id: message.id, direction: message.direction, senderRole: message.senderRole, bodyType: message.bodyType, bodyText: message.bodyText, bodyRef: message.bodyRef, createdAt: message.createdAt }));
-    const product = await this.findProduct(adminId, conversation);
+    const product = await this.findProduct(adminId, itemRef === conversation.itemRef ? conversation
+      : { ...conversation, itemRef, itemTitle: undefined });
     const orders = await this.findOrders(adminId, conversation);
     return {
       conversation,
       inboundMessage,
       recentMessages: history.items
-        .filter((message) => message.messageId !== inboundMessage.id)
+        .filter((message) => message.messageId !== inboundMessage.id && (message.direction !== 'inbound' || sameListing(message.productRef)))
         .slice(-maxHistory)
         .map((message) => ({ direction: message.direction, senderRole: message.senderRole, bodyType: message.bodyType, bodyText: message.bodyText, bodyRef: message.bodyRef })),
       pendingBuyerMessages,

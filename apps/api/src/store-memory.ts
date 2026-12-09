@@ -78,6 +78,7 @@ function toAutoReplyConversationContext(conversation: ConversationRecord): AutoR
 
 function toAutoReplyMessageContext(message: MessageRecord): AutoReplyMessageContext {
   return {
+    ...(message.productRef ? { productRef: message.productRef } : {}),
     messageId: message.id,
     direction: message.direction,
     senderRole: message.senderRole,
@@ -419,6 +420,18 @@ export class MemoryStore implements Store {
     purgeMemoryRepairAccount(this, accountId);
     purgeMemoryAccount(this as unknown as Record<string, unknown>, accountId);
     return { ...account };
+  }
+  async isProductAutoReplyEnabled(adminId: string, accountId: string, productRef: string): Promise<boolean> {
+    if (!(await this.hasAccountScope(adminId, accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
+    const ref = productRef.trim();
+    if (!ref) return true;
+    for (const product of this.products.values()) {
+      if (product.accountId !== accountId || product.autoReplyEnabled !== false) continue;
+      const attrs = product.attributes.xianyu as { externalProductRefs?: unknown } | undefined;
+      if (product.id === ref || product.externalProductRef === ref ||
+          (Array.isArray(attrs?.externalProductRefs) && attrs.externalProductRefs.includes(ref))) return false;
+    }
+    return true;
   }
   async listProducts(adminId: string, query: ProductListQuery): Promise<ProductListResult> {
     const scopedAccountIds = new Set((await this.listScopes(adminId)).map((scope) => scope.accountId));
@@ -829,7 +842,7 @@ export class MemoryStore implements Store {
     const duplicate = [...this.products.values()].find((product) => product.accountId === input.accountId && input.externalProductRef && product.externalProductRef === input.externalProductRef);
     if (duplicate) throw new Error('PRODUCT_DUPLICATE');
     const now = new Date().toISOString();
-    const product: ProductRecord = { id: createId(), accountId: input.accountId, externalProductRef: input.externalProductRef, title: input.title, description: input.description, categoryCode: input.categoryCode, attributes: input.attributes ?? {}, defaultReplyTemplate: input.defaultReplyTemplate, knowledgeBase: input.knowledgeBase, configVersion: 1, priceMinor: input.priceMinor, status: input.status ?? 'draft', source: 'local', createdAt: now, updatedAt: now, skuCount: 0, assetCount: 0, skus: [], assets: [] };
+    const product: ProductRecord = { autoReplyEnabled: true, id: createId(), accountId: input.accountId, externalProductRef: input.externalProductRef, title: input.title, description: input.description, categoryCode: input.categoryCode, attributes: input.attributes ?? {}, defaultReplyTemplate: input.defaultReplyTemplate, knowledgeBase: input.knowledgeBase, configVersion: 1, priceMinor: input.priceMinor, status: input.status ?? 'draft', source: 'local', createdAt: now, updatedAt: now, skuCount: 0, assetCount: 0, skus: [], assets: [] };
     this.products.set(product.id, product);
     return this.productDetail(product);
   }
@@ -837,7 +850,13 @@ export class MemoryStore implements Store {
   async upsertExternalProduct(input: { adminId: string; accountId: string; item: XianyuProductItem; syncedAt: string }): Promise<ProductUpsertResult> {
     if (!(await this.hasAccountScope(input.adminId, input.accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
     const knownRefs = externalProductRefs(input.item);
-    const existing = [...this.products.values()].find((product) => product.accountId === input.accountId && product.externalProductRef && knownRefs.includes(product.externalProductRef));
+    const candidates = [...this.products.values()].filter((product) => product.accountId === input.accountId);
+    const existing = candidates.find((product) => product.externalProductRef === input.item.externalProductRef)
+      ?? candidates.find((product) => product.externalProductRef && knownRefs.includes(product.externalProductRef))
+      ?? candidates.find((product) => {
+        const attrs = product.attributes.xianyu as { externalProductRefs?: unknown } | undefined;
+        return Array.isArray(attrs?.externalProductRefs) && attrs.externalProductRefs.some((ref) => knownRefs.includes(ref));
+      });
     if (existing?.source === 'local' && existing.status === 'draft') return { action: 'skipped_local_draft', product: this.productDetail(existing) };
     const now = new Date().toISOString();
     const existingAttributes = existing?.attributes && typeof existing.attributes === 'object' ? existing.attributes : {};
@@ -879,7 +898,7 @@ export class MemoryStore implements Store {
       existing.updatedAt = now;
       return { action: 'updated', product: this.productDetail(existing) };
     }
-    const product: ProductRecord = { id: createId(), accountId: input.accountId, externalProductRef: input.item.externalProductRef, title: input.item.title, description: incomingDescription ?? detailDescription, categoryCode: input.item.categoryCode, attributes, configVersion: 1, priceMinor: input.item.priceMinor, status: 'published', source: 'xianyu', lastSyncedAt: input.syncedAt, xianyuUpdatedAt: input.item.xianyuUpdatedAt, xianyuListRank: input.item.xianyuListRank, sourcePayloadDigest: input.item.sourcePayloadDigest, createdAt: now, updatedAt: now, skuCount: 0, assetCount: 0, skus: [], assets: [] };
+    const product: ProductRecord = { autoReplyEnabled: true, id: createId(), accountId: input.accountId, externalProductRef: input.item.externalProductRef, title: input.item.title, description: incomingDescription ?? detailDescription, categoryCode: input.item.categoryCode, attributes, configVersion: 1, priceMinor: input.item.priceMinor, status: 'published', source: 'xianyu', lastSyncedAt: input.syncedAt, xianyuUpdatedAt: input.item.xianyuUpdatedAt, xianyuListRank: input.item.xianyuListRank, sourcePayloadDigest: input.item.sourcePayloadDigest, createdAt: now, updatedAt: now, skuCount: 0, assetCount: 0, skus: [], assets: [] };
     this.products.set(product.id, product);
     return { action: 'created', product: this.productDetail(product) };
   }
@@ -894,6 +913,7 @@ export class MemoryStore implements Store {
     if (!product) return undefined;
     if (!(await this.hasAccountScope(input.adminId, product.accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
     if (product.configVersion !== input.expectedConfigVersion) throw new Error('PRODUCT_VERSION_CONFLICT');
+    if (input.patch.autoReplyEnabled !== undefined) product.autoReplyEnabled = input.patch.autoReplyEnabled;
     if (input.patch.title !== undefined) product.title = input.patch.title;
     if (input.patch.description !== undefined) product.description = input.patch.description ?? undefined;
     if (input.patch.categoryCode !== undefined) product.categoryCode = input.patch.categoryCode ?? undefined;

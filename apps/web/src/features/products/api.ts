@@ -14,6 +14,7 @@ export interface ProductsApi {
   syncXianyuDetail(productId: string): Promise<XianyuItemDetailVM>;
   createDraft(input: ProductDraftInput, options?: { idempotencyKey?: string }): Promise<ProductVM>;
   updateDraft(productId: string, patch: ProductDraftPatch, options: { configVersion: number; idempotencyKey?: string }): Promise<ProductVM>;
+  setAutoReplyEnabled(productId: string, input: { accountId: string; enabled: boolean; configVersion: number; idempotencyKey?: string }): Promise<ProductVM>;
   updateKnowledgeBase(productId: string, input: { accountId: string; knowledgeBase: string | null; configVersion: number; idempotencyKey?: string }): Promise<ProductVM>;
   generateKnowledgeBaseFromConversations(productId: string, input: { accountId: string; configVersion: number; idempotencyKey?: string }): Promise<ProductKnowledgeBaseActionVM>;
   optimizeKnowledgeBase(productId: string, input: { accountId: string; configVersion: number; idempotencyKey?: string }): Promise<ProductKnowledgeBaseActionVM>;
@@ -96,6 +97,7 @@ interface ProductPayload {
   attributesJson?: Record<string, unknown>;
   attributes?: Record<string, unknown>;
   defaultReplyTemplate?: string;
+  autoReplyEnabled?: boolean;
   knowledgeBase?: string;
   configVersion?: number;
   priceMinor?: number | null;
@@ -231,6 +233,7 @@ function toProductVM(product: ProductPayload): ProductVM {
     categoryCode: product.categoryCode,
     attributesJson: product.attributesJson ?? product.attributes ?? {},
     defaultReplyTemplate: product.defaultReplyTemplate,
+    autoReplyEnabled: product.autoReplyEnabled ?? true,
     knowledgeBase: product.knowledgeBase,
     configVersion: product.configVersion ?? 1,
     priceMinor: product.priceMinor ?? undefined,
@@ -443,6 +446,16 @@ export function createProductsApi(transport: ProductsApiTransport): ProductsApi 
       });
       return toProductVM(unwrapEnvelope(payload));
     },
+    async setAutoReplyEnabled(productId, input) {
+      const patch = requireTransportMethod(transport, 'patch');
+      const response = await patch<ProductPayload | ApiEnvelope<ProductPayload>>(`/api/v1/products/${encodeURIComponent(productId)}`, {
+        accountId: input.accountId, autoReplyEnabled: input.enabled,
+      }, { headers: {
+        'Idempotency-Key': input.idempotencyKey ?? idempotencyKey('product-auto-reply'),
+        'If-Match-Version': String(input.configVersion),
+      } });
+      return toProductVM(unwrapEnvelope(response));
+    },
     async updateKnowledgeBase(productId, input) {
       const patchRequest = requireTransportMethod(transport, 'patch');
       const payload = await patchRequest<ProductPayload | ApiEnvelope<ProductPayload>>(`/api/v1/products/${encodeURIComponent(productId)}`, {
@@ -592,6 +605,16 @@ export function createMockProductsApi(seed: ProductVM[] = [
       }
       Object.assign(product, patch, { configVersion: product.configVersion + 1, updatedAt: new Date().toISOString() });
       return product;
+    },
+    async setAutoReplyEnabled(productId, input) {
+      const index = seed.findIndex((row) => row.id === productId);
+      if (index < 0) throw Object.assign(new Error('PRODUCT_NOT_FOUND'), { status: 404 });
+      const product = seed[index];
+      if (product.accountId !== input.accountId) throw Object.assign(new Error('FORBIDDEN'), { status: 403 });
+      if (product.configVersion !== input.configVersion) throw Object.assign(new Error('PRODUCT_VERSION_CONFLICT'), { status: 409 });
+      const updated = { ...product, autoReplyEnabled: input.enabled, configVersion: product.configVersion + 1, updatedAt: new Date().toISOString() };
+      seed[index] = updated;
+      return updated;
     },
     async updateKnowledgeBase(productId, input) {
       const product = seed.find((item) => item.id === productId);

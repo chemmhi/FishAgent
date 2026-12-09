@@ -32,6 +32,8 @@ export interface ProductVM {
   categoryCode?: string;
   attributesJson: Record<string, unknown>;
   defaultReplyTemplate?: string;
+  /** Per-product permission for AI replies; does not enable account-wide replies. */
+  autoReplyEnabled?: boolean;
   knowledgeBase?: string;
   configVersion: number;
   priceMinor?: number;

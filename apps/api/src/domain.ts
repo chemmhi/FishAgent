@@ -114,6 +114,7 @@ export interface ProductCouponBatchSummary {
 }
 
 export interface ProductRecord {
+  autoReplyEnabled: boolean;
   id: string;
   accountId: string;
   externalProductRef?: string;
@@ -559,6 +560,7 @@ export interface CouponReservationRecord {
 }
 
 export interface ProductPatch {
+  autoReplyEnabled?: boolean;
   title?: string;
   description?: string | null;
   categoryCode?: string | null;
@@ -1172,6 +1174,8 @@ export interface MessageListResult {
 
 /** Minimal message context exposed to the auto-reply model. */
 export interface AutoReplyMessageContext {
+  /** Listing snapshot; used to isolate conversation history across items. */
+  productRef?: string;
   /** Internal deduplication key; never rendered into the model prompt. */
   messageId?: string;
   direction: MessageDirection;
@@ -1544,6 +1548,8 @@ export interface Store {
   getExecutionOutboxById(scope: string, id: string): Promise<AutoReplyOutboxRecord | undefined>;
   requeueExecutionOutbox(input: { scope: string; id: string; availableAt?: string }): Promise<AutoReplyOutboxRecord | undefined>;
   listProducts(adminId: string, query: ProductListQuery): Promise<ProductListResult>;
+  /** Exact, account-scoped listing identity. Unknown references preserve legacy behavior. */
+  isProductAutoReplyEnabled(adminId: string, accountId: string, productRef: string): Promise<boolean>;
   getAutoReplyProduct(adminId: string, query: AutoReplyProductLookup): Promise<AutoReplyProductContext | undefined>;
   listAutoReplyProducts(adminId: string, query: AutoReplyProductListQuery): Promise<AutoReplyProductListResult>;
   getProduct(adminId: string, productId: string): Promise<ProductRecord | undefined>;

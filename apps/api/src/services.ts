@@ -555,6 +555,10 @@ function validateProductWrite(input: Record<string, unknown>, patch: boolean): P
     if (!input.attributes || typeof input.attributes !== 'object' || Array.isArray(input.attributes)) throw new ServiceError(422, 'VALIDATION_FAILED', 'attributesJson must be an object');
     result.attributes = { ...(input.attributes as Record<string, unknown>) };
   }
+  if (patch && Object.prototype.hasOwnProperty.call(input, 'autoReplyEnabled')) {
+    if (typeof input.autoReplyEnabled !== 'boolean') throw new ServiceError(422, 'VALIDATION_FAILED', 'autoReplyEnabled must be a boolean');
+    result.autoReplyEnabled = input.autoReplyEnabled;
+  }
   for (const key of ['defaultReplyTemplate', 'knowledgeBase'] as const) {
     if (!Object.prototype.hasOwnProperty.call(input, key)) continue;
     const value = input[key];
