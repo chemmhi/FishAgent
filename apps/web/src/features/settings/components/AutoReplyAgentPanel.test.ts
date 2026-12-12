@@ -13,6 +13,7 @@ describe('Auto Reply Agent settings surface', () => {
     expect(source).toContain('fieldset className="auto-reply-agent-fields"');
     expect(source).toContain('shared/ui/TextAreaField');
     expect(source).toContain('patch: draft');
+    expect(source).toContain('只有这次保存之后收到的买家消息会进入自动回复队列');
     expect(source).toContain("shared/ui/Toast");
     expect(source).toContain('tone="success"');
     expect(source).not.toContain('settings-save-toast');

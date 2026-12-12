@@ -1,10 +1,11 @@
+import { resolveAutoReplyEnabledAt } from './auto-reply-enqueue-gate.js';
 import type { AppConfig } from './config.js';
 import type { AutoReplyAgentConfig, AutoReplyAgentConfigPatch, AutoReplyAgentConfigRecord, Store } from './domain.js';
 import { digestJson } from './security.js';
 import { ServiceError } from './services.js';
 
 export const DEFAULT_AUTO_REPLY_AGENT_CONFIG: AutoReplyAgentConfig = {
-  enabled: true,
+  enabled: false,
   systemPrompt: '你是闲鱼卖家面向买家的自动回复 Agent。只根据工具事实回答，不确定时转人工。',
   userPromptTemplate: '{{buyerMessage}}',
   maxLoops: 4,
@@ -67,7 +68,9 @@ export class AutoReplyAgentSettingsService {
     const { debounceMs: _legacyDebounceMs, ...effectivePatch } = normalizedPatch;
     void _legacyDebounceMs;
     const config = validateConfig({ ...current, ...effectivePatch });
-    const saved = await this.store.upsertAutoReplyAgentConfig({ adminId: input.adminId, accountId: input.accountId, expectedVersion: input.expectedVersion, patch: effectivePatch, config, configDigest: digestJson(config) });
+    const enabledAt = resolveAutoReplyEnabledAt(current, config.enabled, new Date().toISOString());
+    const persisted: AutoReplyAgentConfig = enabledAt ? { ...config, enabledAt } : config;
+    const saved = await this.store.upsertAutoReplyAgentConfig({ adminId: input.adminId, accountId: input.accountId, expectedVersion: input.expectedVersion, patch: effectivePatch, config: persisted, configDigest: digestJson(persisted) });
     if (!saved) throw new ServiceError(500, 'SETTINGS_SAVE_FAILED', 'auto reply agent settings could not be saved');
     await this.audit({ actorId: input.adminId, action: 'auto_reply_agent.settings.updated', targetRef: `${input.accountId}:v${saved.configVersion}`, requestId: input.requestId, traceId: input.traceId, payload: { configVersion: saved.configVersion, configDigest: saved.configDigest, changedFields: Object.keys(effectivePatch).sort() } });
     return saved;
@@ -156,6 +159,7 @@ function normalizeAutoReplyAgentConfigPatch(patch: AutoReplyAgentConfigPatch): A
   delete normalized.toolTimeoutMs;
   delete normalized.totalTimeoutMs;
   delete normalized.replySegmentDelayMs;
+  delete normalized.enabledAt;
   return normalized;
 }
 

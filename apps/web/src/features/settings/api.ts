@@ -129,7 +129,7 @@ export function createMockCredentialApi(): CredentialApi {
 export function createMockAutoReplyAgentSettingsApi(): AutoReplyAgentSettingsApi {
   let value: AutoReplyAgentConfigVM = {
     accountId: 'mock-account', configVersion: 0, configDigest: 'mock-default', createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(),
-    enabled: true,
+    enabled: false,
     systemPrompt: '你是闲鱼卖家面向买家的自动回复 Agent。只根据工具事实回答，不确定时转人工。',
     userPromptTemplate: '{{buyerMessage}}',
     maxLoops: 4,

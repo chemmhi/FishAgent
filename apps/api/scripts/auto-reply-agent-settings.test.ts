@@ -12,6 +12,8 @@ test('auto reply agent settings are versioned, audited and isolated from workspa
 
   const defaults = await service.get(admin.id, account.id);
   assert.equal(defaults.configVersion, 0);
+  assert.equal(defaults.enabled, false);
+  assert.equal(defaults.enabledAt, undefined);
   assert.equal(defaults.sendMode, 'simulate');
   assert.equal(defaults.sendDelaySeconds, 300);
   assert.equal(defaults.totalTimeoutSeconds, 600);
@@ -104,4 +106,22 @@ test('duration settings use seconds while preserving legacy millisecond patches 
   assert.equal(env.toolTimeoutSeconds, 2.5);
   assert.equal(env.totalTimeoutSeconds, 600);
   assert.equal(env.replySegmentDelaySeconds, 0.45);
+});
+
+test('turning auto reply on records the enable time and ignores a client watermark', async () => {
+  const store = new MemoryStore();
+  const admin = await store.createAdmin({ email: 'agent-settings-watermark@example.com', passwordHash: 'hash', displayName: 'Agent Settings Watermark' });
+  const account = await store.createAccount({ adminId: admin.id, platform: 'xianyu', sellerRef: 'agent-settings-watermark-seller' });
+  const service = new AutoReplyAgentSettingsService(store, DEFAULT_AUTO_REPLY_AGENT_CONFIG, async () => 'audit-1');
+  const enabled = await service.update({ adminId: admin.id, accountId: account.id, expectedVersion: 0, patch: { enabled: true, enabledAt: '2000-01-01T00:00:00.000Z' }, requestId: 'req-on', traceId: 'trace-on' });
+  assert.equal(enabled.enabled, true);
+  assert.notEqual(enabled.enabledAt, '2000-01-01T00:00:00.000Z');
+  assert.ok(enabled.enabledAt && Date.parse(enabled.enabledAt) > Date.parse('2020-01-01T00:00:00.000Z'));
+  const kept = await service.update({ adminId: admin.id, accountId: account.id, expectedVersion: enabled.configVersion, patch: { maxLoops: 5 }, requestId: 'req-keep', traceId: 'trace-keep' });
+  assert.equal(kept.enabledAt, enabled.enabledAt);
+  const disabled = await service.update({ adminId: admin.id, accountId: account.id, expectedVersion: kept.configVersion, patch: { enabled: false }, requestId: 'req-off', traceId: 'trace-off' });
+  assert.equal(disabled.enabled, false);
+  assert.equal(disabled.enabledAt, undefined);
+  const enabledAgain = await service.update({ adminId: admin.id, accountId: account.id, expectedVersion: disabled.configVersion, patch: { enabled: true }, requestId: 'req-on-again', traceId: 'trace-on-again' });
+  assert.ok(enabledAgain.enabledAt && Date.parse(enabledAgain.enabledAt) >= Date.parse(enabled.enabledAt!));
 });

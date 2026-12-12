@@ -58,6 +58,7 @@ export function AutoReplyAgentPanel({ controller, accountName, accountId }: { co
     <Form className="card panel settings-editor auto-reply-agent-editor" onSubmit={(event) => void submit(event)}>
       <div className="settings-form-grid">
         <label className="settings-checkbox full"><input type="checkbox" checked={draft.enabled} onChange={(event) => setField('enabled', event.target.checked)} />启用自动回复 Agent</label>
+        <p className="settings-checkbox-note">默认关闭。开启并保存后，只有这次保存之后收到的买家消息会进入自动回复队列。</p>
         <fieldset className="auto-reply-agent-fields" disabled={!draft.enabled} aria-label="自动回复 Agent 配置项">
           <TextAreaField fieldClassName="full" label="系统提示词" value={draft.systemPrompt} onChange={(event) => setField('systemPrompt', event.target.value)} rows={5} maxLength={20000} required />
           <TextAreaField fieldClassName="full" label="用户提示词模板" value={draft.userPromptTemplate} onChange={(event) => setField('userPromptTemplate', event.target.value)} rows={4} maxLength={20000} required />

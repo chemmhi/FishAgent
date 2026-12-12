@@ -17,6 +17,9 @@ const NON_RETRYABLE_POLICY_CODES = new Set<string>([
   CONVERSATION_BUYER_ROLE_IGNORED,
   HISTORICAL_MESSAGE_IGNORED,
   'AUTO_REPLY_DISABLED',
+  'AUTO_REPLY_BEFORE_ENABLE',
+  'PRODUCT_AUTO_REPLY_DISABLED',
+  'PRODUCT_AUTO_REPLY_BEFORE_ENABLE',
 ]);
 
 export const AUTO_REPLY_SEND_OUTBOX_SCOPE = 'auto_reply_send';
@@ -34,7 +37,7 @@ export interface AutoReplyOutboxSenderOptions {
   workerId?: string;
   leaseMs?: number;
   retryDelayMs?: number;
-  assertAutoReplyEnabled?: (adminId: string, accountId: string) => Promise<void>;
+  assertAutoReplyEnabled?: (adminId: string, accountId: string, input?: AutoReplyOutboxSendInput) => Promise<void>;
   assertMessageRecent?: (input: AutoReplyOutboxSendInput) => Promise<void>;
   resolveConversationTradeRole?: (adminId: string, conversation: ConversationRecord) => Promise<ConversationRecord>;
 }
@@ -54,7 +57,7 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
   private readonly workerId: string;
   private readonly leaseMs: number;
   private readonly retryDelayMs: number;
-  private readonly assertAutoReplyEnabled?: (adminId: string, accountId: string) => Promise<void>;
+  private readonly assertAutoReplyEnabled?: (adminId: string, accountId: string, input?: AutoReplyOutboxSendInput) => Promise<void>;
   private readonly assertMessageRecent?: (input: AutoReplyOutboxSendInput) => Promise<void>;
   private readonly resolveConversationTradeRole?: (adminId: string, conversation: ConversationRecord) => Promise<ConversationRecord>;
 
@@ -174,7 +177,7 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
     const roleGate = evaluateSellerAutoReplyRoleGate(current);
     if (!roleGate.allowed) throw new Error(roleGate.code ?? CONVERSATION_ROLE_UNVERIFIED);
     if (this.assertMessageRecent) await this.assertMessageRecent(input);
-    if (this.assertAutoReplyEnabled) await this.assertAutoReplyEnabled(input.adminId, input.accountId);
+    if (this.assertAutoReplyEnabled) await this.assertAutoReplyEnabled(input.adminId, input.accountId, input);
   }
 
   private async handleSendFailure(id: string, error: unknown): Promise<void> {
