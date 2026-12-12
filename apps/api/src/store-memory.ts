@@ -5,7 +5,7 @@ import { purgeMemoryRepairAccount } from './auto-reply-repair-repository.js';
 import { purgeMemoryAccount } from './account-purge-memory.js';
 import type { AccountDeletionCleanup } from './account-purge-postgres.js';
 import { inviteAccessStatus } from './invite-access.js';
-import type { AccountListQuery, AccountListResult, AccountRecord, AccountScopeRecord, AdminRecord, AuditEventRecord, AutoReplyActivitySummary, AutoReplyAgentConfig, AutoReplyAgentConfigPatch, AutoReplyAgentConfigRecord, AutoReplyOutboxRecord, AutoReplyRepairPolicyBundle, AutoReplyRunDetailRecord, AutoReplyRunEventRecord, AutoReplyRunListItem, AutoReplyRunListQuery, AutoReplyRunListResult, AutoReplyRunRecord, AutoReplyRunUpdate, AutoReplyDecision, AutoReplyRunStage, AutoReplyRunStatus, AutoReplyConversationContext, AutoReplyConversationListQuery, AutoReplyConversationListResult, AutoReplyMessageContext, AutoReplyMessageListQuery, AutoReplyMessageListResult, AutoReplyOrderContext, AutoReplyOrderListQuery, AutoReplyOrderListResult, AutoReplyProductContext, AutoReplyProductListQuery, AutoReplyProductListResult, AutoReplyProductLookup, ConversationEventRecord, ConversationListQuery, ConversationListResult, ConversationRecord, ConversationTradeRole, ConversationTradeRoleSource, CouponAssetRecord, CouponBatchListQuery, CouponBatchListResult, CouponBatchMetadata, CouponBatchRecord, CouponBatchStatus, CouponBindingRecord, CouponItemRecord, CouponReservationItemRecord, CouponReservationPurpose, CouponReservationRecord, CredentialRecord, CredentialRefRecord, CredentialRefStatus, DeliveryRecord, DeliveryRecordStatus, DeliveryStatus, IdempotencyRecord, InboundInboxRecord, InboundQuarantineRecord, LoginSessionRecord, MessageListQuery, MessageListResult, MessageRecord, ModelProviderRoutingRecord, ModelProviderRoutingMode, OrderListQuery, OrderListResult, OrderRecord, OrderSource, OrderUpsertResult, ProductAutomationBatchResult, ProductAutomationConfig, ProductAutomationConfigRecord, ProductKnowledgeBaseMessageRecord, ProductListQuery, ProductListResult, ProductPatch, ProductRecord, ProductStatus, SessionRecord, Store, XianyuItemDetailPersistenceInput, XianyuOrderItem, XianyuProductItem, ProductUpsertResult, AutomationExecutionLedgerRecord } from './domain.js';
+import type { AccountListQuery, AccountListResult, AccountRecord, AccountScopeRecord, AdminRecord, AuditEventRecord, AutoReplyActivitySummary, AutoReplyAgentConfig, AutoReplyAgentConfigPatch, AutoReplyAgentConfigRecord, AutoReplyOutboxRecord, AutoReplyRepairPolicyBundle, AutoReplyRunDetailRecord, AutoReplyRunEventRecord, AutoReplyRunListItem, AutoReplyRunListQuery, AutoReplyRunListResult, AutoReplyRunRecord, AutoReplyRunUpdate, AutoReplyDecision, AutoReplyRunStage, AutoReplyRunStatus, AutoReplyConversationContext, AutoReplyConversationListQuery, AutoReplyConversationListResult, AutoReplyMessageContext, AutoReplyMessageListQuery, AutoReplyMessageListResult, AutoReplyOrderContext, AutoReplyOrderListQuery, AutoReplyOrderListResult, AutoReplyProductContext, AutoReplyProductListQuery, AutoReplyProductListResult, AutoReplyProductLookup, ConversationEventRecord, ConversationListQuery, ConversationListResult, ConversationRecord, ConversationTradeRole, ConversationTradeRoleSource, CouponAssetRecord, CouponBatchListQuery, CouponBatchListResult, CouponBatchMetadata, CouponBatchRecord, CouponBatchStatus, CouponBindingRecord, CouponItemRecord, CouponReservationItemRecord, CouponReservationPurpose, CouponReservationRecord, CredentialRecord, CredentialRefRecord, CredentialRefStatus, DeliveryRecord, DeliveryRecordStatus, DeliveryStatus, IdempotencyRecord, InboundInboxRecord, InboundQuarantineRecord, LoginSessionRecord, MessageListQuery, MessageListResult, MessageRecord, ModelProviderRoutingRecord, ModelProviderRoutingMode, OrderListQuery, OrderListResult, OrderRecord, OrderSource, OrderUpsertResult, ProductAutomationBatchResult, ProductAutomationConfig, ProductAutomationConfigRecord, ProductKnowledgeBaseMessageRecord, ProductListQuery, ProductListResult, ProductAutoReplyGate, ProductPatch, ProductRecord, ProductStatus, SessionRecord, Store, XianyuItemDetailPersistenceInput, XianyuOrderItem, XianyuProductItem, ProductUpsertResult, AutomationExecutionLedgerRecord } from './domain.js';
 import { autoReplyStageForStatus } from './domain.js';
 import type { AccountVerificationRisk, CredentialRefreshUpdate, VerificationRecoveryRequest } from './domain.js';
 import { projectAutoReplyRun } from './auto-reply-activity-projection.js';
@@ -469,9 +469,9 @@ export class MemoryStore implements Store {
     });
     return product ? toAutoReplyProductContext(product) : undefined;
   }
-  async findProductAutoReplyEnabled(adminId: string, accountId: string, itemRef: string): Promise<boolean> {
+  async findProductAutoReplyEnabled(adminId: string, accountId: string, itemRef: string): Promise<ProductAutoReplyGate> {
     const ref = itemRef.trim();
-    if (!ref || !(await this.hasAccountScope(adminId, accountId))) return true;
+    if (!ref || !(await this.hasAccountScope(adminId, accountId))) return { enabled: true };
     const product = [...this.products.values()].find((candidate) => {
       if (candidate.accountId !== accountId) return false;
       if (candidate.id === ref || candidate.externalProductRef === ref) return true;
@@ -479,7 +479,8 @@ export class MemoryStore implements Store {
       const refs = xianyu && typeof xianyu === 'object' && !Array.isArray(xianyu) ? (xianyu as { externalProductRefs?: unknown }).externalProductRefs : undefined;
       return Array.isArray(refs) && refs.some((value) => String(value) === ref);
     });
-    return product ? product.autoReplyEnabled !== false : true;
+    if (!product || product.autoReplyEnabled === false) return { enabled: product ? false : true };
+    return product.autoReplyEnabledAt ? { enabled: true, enabledAt: product.autoReplyEnabledAt } : { enabled: true };
   }
   async listAutoReplyProducts(adminId: string, query: AutoReplyProductListQuery): Promise<AutoReplyProductListResult> {
     const scopedAccountIds = new Set((await this.listScopes(adminId)).map((scope) => scope.accountId));
@@ -841,7 +842,7 @@ export class MemoryStore implements Store {
     const duplicate = [...this.products.values()].find((product) => product.accountId === input.accountId && input.externalProductRef && product.externalProductRef === input.externalProductRef);
     if (duplicate) throw new Error('PRODUCT_DUPLICATE');
     const now = new Date().toISOString();
-    const product: ProductRecord = { id: createId(), accountId: input.accountId, externalProductRef: input.externalProductRef, title: input.title, description: input.description, categoryCode: input.categoryCode, attributes: input.attributes ?? {}, defaultReplyTemplate: input.defaultReplyTemplate, knowledgeBase: input.knowledgeBase, configVersion: 1, priceMinor: input.priceMinor, status: input.status ?? 'draft', source: 'local', autoReplyEnabled: true, createdAt: now, updatedAt: now, skuCount: 0, assetCount: 0, skus: [], assets: [] };
+    const product: ProductRecord = { id: createId(), accountId: input.accountId, externalProductRef: input.externalProductRef, title: input.title, description: input.description, categoryCode: input.categoryCode, attributes: input.attributes ?? {}, defaultReplyTemplate: input.defaultReplyTemplate, knowledgeBase: input.knowledgeBase, configVersion: 1, priceMinor: input.priceMinor, status: input.status ?? 'draft', source: 'local', autoReplyEnabled: true, autoReplyEnabledAt: now, createdAt: now, updatedAt: now, skuCount: 0, assetCount: 0, skus: [], assets: [] };
     this.products.set(product.id, product);
     return this.productDetail(product);
   }
@@ -891,7 +892,7 @@ export class MemoryStore implements Store {
       existing.updatedAt = now;
       return { action: 'updated', product: this.productDetail(existing) };
     }
-    const product: ProductRecord = { id: createId(), accountId: input.accountId, externalProductRef: input.item.externalProductRef, title: input.item.title, description: incomingDescription ?? detailDescription, categoryCode: input.item.categoryCode, attributes, configVersion: 1, priceMinor: input.item.priceMinor, status: 'published', source: 'xianyu', autoReplyEnabled: true, lastSyncedAt: input.syncedAt, xianyuUpdatedAt: input.item.xianyuUpdatedAt, xianyuListRank: input.item.xianyuListRank, sourcePayloadDigest: input.item.sourcePayloadDigest, createdAt: now, updatedAt: now, skuCount: 0, assetCount: 0, skus: [], assets: [] };
+    const product: ProductRecord = { id: createId(), accountId: input.accountId, externalProductRef: input.item.externalProductRef, title: input.item.title, description: incomingDescription ?? detailDescription, categoryCode: input.item.categoryCode, attributes, configVersion: 1, priceMinor: input.item.priceMinor, status: 'published', source: 'xianyu', autoReplyEnabled: true, autoReplyEnabledAt: input.syncedAt, lastSyncedAt: input.syncedAt, xianyuUpdatedAt: input.item.xianyuUpdatedAt, xianyuListRank: input.item.xianyuListRank, sourcePayloadDigest: input.item.sourcePayloadDigest, createdAt: now, updatedAt: now, skuCount: 0, assetCount: 0, skus: [], assets: [] };
     this.products.set(product.id, product);
     return { action: 'created', product: this.productDetail(product) };
   }
@@ -914,6 +915,7 @@ export class MemoryStore implements Store {
     if (input.patch.knowledgeBase !== undefined) product.knowledgeBase = input.patch.knowledgeBase ?? undefined;
     if (input.patch.priceMinor !== undefined) product.priceMinor = input.patch.priceMinor ?? undefined;
     if (input.patch.autoReplyEnabled !== undefined) product.autoReplyEnabled = input.patch.autoReplyEnabled;
+    if (input.patch.autoReplyEnabledAt !== undefined) product.autoReplyEnabledAt = input.patch.autoReplyEnabledAt ?? undefined;
     product.configVersion += 1;
     product.updatedAt = new Date().toISOString();
     return this.productDetail(product);

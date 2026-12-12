@@ -1143,6 +1143,7 @@ export class XianyuImService {
         || normalizedCode === 'AUTO_REPLY_DISABLED'
         || normalizedCode === 'AUTO_REPLY_BEFORE_ENABLE'
         || normalizedCode === 'PRODUCT_AUTO_REPLY_DISABLED'
+        || normalizedCode === 'PRODUCT_AUTO_REPLY_BEFORE_ENABLE'
       ) return;
       const classification = classifyXianyuFailure({ errorCode: normalizedCode });
       if (classification.kind === 'verification_required') {

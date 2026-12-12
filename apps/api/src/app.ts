@@ -391,12 +391,13 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
             messageAt = history.items.find((message) => message.id === sendInput.inboundMessageId)?.createdAt;
           }
         }
-        const productAutoReplyEnabled = itemRef ? await store.findProductAutoReplyEnabled(adminId, accountId, itemRef) : true;
+        const productGate = itemRef ? await store.findProductAutoReplyEnabled(adminId, accountId, itemRef) : { enabled: true };
         const code = autoReplyAdmissionCode({
           enabled: settings.enabled,
           enabledAt: settings.enabledAt,
-          messageAt: messageAt ?? (settings.enabledAt ? '1970-01-01T00:00:00.000Z' : new Date().toISOString()),
-          productAutoReplyEnabled,
+          messageAt: messageAt ?? (settings.enabledAt || productGate.enabledAt ? '1970-01-01T00:00:00.000Z' : new Date().toISOString()),
+          productAutoReplyEnabled: productGate.enabled,
+          productAutoReplyEnabledAt: productGate.enabledAt,
         });
         if (code) throw new Error(code);
       },
@@ -550,8 +551,8 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
   }, async (adminId, accountId, source) => { await verificationRecoveryBridge?.publish({ adminId, accountId, source }); }, imOwnerClient, options.imClientFactory, tradeRoleResolver, config.autoReplyMaxMessageAgeSeconds * 1_000, async (input) => {
     try {
       const settings = await autoReplyAgentSettings.get(input.adminId, input.accountId);
-      const productAutoReplyEnabled = input.itemRef ? await store.findProductAutoReplyEnabled(input.adminId, input.accountId, input.itemRef) : true;
-      return autoReplyAdmissionCode({ enabled: settings.enabled, enabledAt: settings.enabledAt, messageAt: input.messageAt, productAutoReplyEnabled }) === undefined;
+      const productGate = input.itemRef ? await store.findProductAutoReplyEnabled(input.adminId, input.accountId, input.itemRef) : { enabled: true };
+      return autoReplyAdmissionCode({ enabled: settings.enabled, enabledAt: settings.enabledAt, messageAt: input.messageAt, productAutoReplyEnabled: productGate.enabled, productAutoReplyEnabledAt: productGate.enabledAt }) === undefined;
     } catch (error) {
       console.warn(JSON.stringify({ component: 'auto-reply', event: 'enqueue_gate_failed', accountId: input.accountId, errorCode: error instanceof Error ? error.message : 'ENQUEUE_GATE_FAILED' }));
       return false;

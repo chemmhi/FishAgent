@@ -420,11 +420,13 @@ export class AutoReplyService {
       const supportedMessage = inboundMessage.bodyType === 'text'
         ? Boolean(inboundMessage.bodyText?.trim()) && !inboundMessage.riskFlags.includes('xianyu_system_candidate_unverified')
         : inboundMessage.bodyType === 'image' && runtime.generator.supportsMultimodal === true && Boolean(inboundMessage.bodyRef?.trim());
+      const productGate = await this.productAutoReplyGate(input.adminId, conversation);
       const admissionCode = autoReplyAdmissionCode({
         enabled: runtime.enabled,
         enabledAt: runtime.enabledAt,
         messageAt: inboundMessage.createdAt,
-        productAutoReplyEnabled: await this.productAutoReplyEnabled(input.adminId, conversation),
+        productAutoReplyEnabled: productGate.enabled,
+        productAutoReplyEnabledAt: productGate.enabledAt,
       });
       if (admissionCode || inboundMessage.direction !== 'inbound' || inboundMessage.senderRole === 'system' || !supportedMessage) {
         const failureCode = admissionCode ?? 'UNSUPPORTED_MESSAGE';
@@ -849,11 +851,13 @@ export class AutoReplyService {
         }
         if (this.configProvider) {
           const latestRuntime = await this.resolveRuntimeOptions(input.adminId, conversation.accountId);
+          const productGate = await this.productAutoReplyGate(input.adminId, currentConversation ?? conversation);
           const admissionCode = autoReplyAdmissionCode({
             enabled: latestRuntime.enabled,
             enabledAt: latestRuntime.enabledAt,
             messageAt: inboundMessage.createdAt,
-            productAutoReplyEnabled: await this.productAutoReplyEnabled(input.adminId, currentConversation ?? conversation),
+            productAutoReplyEnabled: productGate.enabled,
+            productAutoReplyEnabledAt: productGate.enabledAt,
           });
           if (admissionCode) {
             await this.sender.suppressRun?.({ adminId: input.adminId, runId: run.id, reason: admissionCode });
@@ -1101,9 +1105,9 @@ export class AutoReplyService {
     };
   }
 
-  private async productAutoReplyEnabled(adminId: string, conversation: ConversationRecord): Promise<boolean> {
+  private async productAutoReplyGate(adminId: string, conversation: ConversationRecord): Promise<{ enabled: boolean; enabledAt?: string }> {
     const itemRef = conversation.itemRef?.trim();
-    if (!itemRef || typeof this.store.findProductAutoReplyEnabled !== 'function') return true;
+    if (!itemRef || typeof this.store.findProductAutoReplyEnabled !== 'function') return { enabled: true };
     return this.store.findProductAutoReplyEnabled(adminId, conversation.accountId, itemRef);
   }
 

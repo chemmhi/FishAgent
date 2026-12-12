@@ -135,6 +135,8 @@ export interface ProductRecord {
   sourcePayloadDigest?: string;
   /** False keeps buyer messages for this product out of the auto-reply queue. Omitted means enabled. */
   autoReplyEnabled?: boolean;
+  /** Server time recorded when this product's switch last transitioned to enabled. Clients cannot choose it. */
+  autoReplyEnabledAt?: string;
   createdAt: string;
   updatedAt: string;
   skuCount?: number;
@@ -183,6 +185,11 @@ export interface ProductSyncResult {
   items: ProductRecord[];
   hasMore: boolean;
   nextPageNumber?: number;
+}
+
+export interface ProductAutoReplyGate {
+  enabled: boolean;
+  enabledAt?: string;
 }
 
 export interface ProductUpsertResult {
@@ -571,6 +578,8 @@ export interface ProductPatch {
   knowledgeBase?: string | null;
   priceMinor?: number | null;
   autoReplyEnabled?: boolean;
+  /** Null clears the product enable time. The API sets this; clients cannot choose it. */
+  autoReplyEnabledAt?: string | null;
 }
 
 export type InviteStatus = 'active' | 'disabled' | 'used' | 'expired' | 'deleted';
@@ -1560,7 +1569,7 @@ export interface Store {
   requeueExecutionOutbox(input: { scope: string; id: string; availableAt?: string }): Promise<AutoReplyOutboxRecord | undefined>;
   listProducts(adminId: string, query: ProductListQuery): Promise<ProductListResult>;
   getAutoReplyProduct(adminId: string, query: AutoReplyProductLookup): Promise<AutoReplyProductContext | undefined>;
-  findProductAutoReplyEnabled(adminId: string, accountId: string, itemRef: string): Promise<boolean>;
+  findProductAutoReplyEnabled(adminId: string, accountId: string, itemRef: string): Promise<ProductAutoReplyGate>;
   listAutoReplyProducts(adminId: string, query: AutoReplyProductListQuery): Promise<AutoReplyProductListResult>;
   getProduct(adminId: string, productId: string): Promise<ProductRecord | undefined>;
   getProductAutomation(adminId: string, productId: string): Promise<ProductAutomationConfigRecord | undefined>;

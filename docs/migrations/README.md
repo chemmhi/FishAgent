@@ -47,3 +47,11 @@
 - Apply：`npm run db:migrate`。脚本使用 `ADD COLUMN IF NOT EXISTS`，可重复执行。发布时先迁移再启动读取该列的 API。
 - Verify：商品开关的内存仓储回归覆盖关闭后同步仍保持关闭；PostgreSQL 在目标库执行迁移后，关闭开关并复读 `auto_reply_enabled=false`。
 - Rollback：应用先回退到不读写该列的版本。保留该列不影响旧版读写；不要在有商品数据的库上直接 `DROP COLUMN`。
+
+## 079_product_auto_reply_enabled_at.sql
+
+- 归属：商品自动回复开关的开启时刻。前置为 `078_product_auto_reply_enabled.sql`。
+- 内容：为 `products.products` 增加可空的 `auto_reply_enabled_at timestamptz`。已有商品不回填时刻。商品开关从关到开时由服务端写入；关闭时清空。闲鱼同步不覆盖该列。
+- Apply：`npm run db:migrate`。脚本使用 `ADD COLUMN IF NOT EXISTS`，可重复执行。发布时先迁移再启动读写该列的 API。
+- Verify：内存仓储回归覆盖关闭后清空时刻、再次开启时忽略客户端时刻，以及同步后时刻不变。
+- Rollback：应用先回退到不读写该列的版本。保留该列不影响旧版读写；不要在有商品数据的库上直接 `DROP COLUMN`。

@@ -7,6 +7,7 @@ import type { ProductAutomationTriggerBatchResult } from './product-automation-t
 import { CouponAssetService } from './coupon-assets.js';
 import { encryptCredentialValue, decryptCredentialValue } from './credential-crypto.js';
 import { actorInviteAccess, inviteAccessStatus } from './invite-access.js';
+import { resolveAutoReplyEnabledAt } from './auto-reply-enqueue-gate.js';
 
 export interface AuthContext {
   admin: AdminRecord;
@@ -458,6 +459,11 @@ export class ProductService {
       if (scopedProduct.accountId !== input.accountId) throw new ServiceError(403, 'FORBIDDEN', 'account scope required');
     }
     const patch = validateProductWrite(input.patch, true);
+    if (patch.autoReplyEnabled !== undefined) {
+      const current = await this.store.getProduct(input.adminId, input.productId);
+      if (!current) throw new ServiceError(404, 'NOT_FOUND', 'product not found');
+      patch.autoReplyEnabledAt = resolveAutoReplyEnabledAt({ enabled: current.autoReplyEnabled !== false, enabledAt: current.autoReplyEnabledAt }, patch.autoReplyEnabled, new Date().toISOString()) ?? null;
+    }
     if (Object.keys(patch).length === 0) throw new ServiceError(422, 'VALIDATION_FAILED', 'product patch must contain at least one editable field');
     try {
       const product = await this.store.updateProduct({ adminId: input.adminId, productId: input.productId, expectedConfigVersion: Number(input.expectedConfigVersion), patch });

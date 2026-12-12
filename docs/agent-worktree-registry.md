@@ -337,4 +337,4 @@
 
 | `root-system-sender-20261122` | `xianyu-system-sender-auto-reply` | `codex/xianyu-system-sender-auto-reply` | `E:/OpenAI/Codex/home/worktrees/xianyu-system-sender-auto-reply/XianYuAgent` | Codex `/root` | `2026-11-22 +08:00` | `READY_FOR_MERGE` | - | - | 独立热配置文件池（无设置页面），README与AGENTS长期约定；用户报告闲小蜜1400系统通知触发AI；生产只读确认被标buyer/text且已生成AI回复。按可靠发送者身份补实时/历史分类、AI入口及旧outbox发送围栏；保留人工聊天及订单系统事件，不向生产发送测试消息。专项15+配置2、自动回复239、Web595、完整API/双端类型构建、真实Chrome/CDP/React/API/PG系统呈现及人工发送通过；独立初审发现并关闭连接等待热加空窗和已成功外发补账遗漏，最终独立复核PASS无P0-P2；精确排除本地策略码误降级，15+2专项、47边界与最后完整API/真实DOM链路复验通过。 |
 
-| `cursor-auto-reply-scope-20261213` | `product-auto-reply-and-master-switch` | `feat/xy-1213` | `/Users/liyanhuan/杂物间/FishAgent` | Cursor | `2026-12-13 01:19 +08:00` | `IN_PROGRESS` | - | - | 商品自动回复开关，以及自动回复总开关默认关闭、按开启时间决定是否入队。 |
+| `cursor-auto-reply-scope-20261213` | `product-auto-reply-and-master-switch` | `feat/xy-1213` | `/Users/liyanhuan/杂物间/FishAgent` | Cursor | `2026-12-13 01:19 +08:00` | `IN_PROGRESS` | - | - | 商品自动回复开关和总开关都按开启时刻入队。商品开关关掉再打开后，只收这次打开及之后的消息。 |
