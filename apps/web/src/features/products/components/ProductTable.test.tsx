@@ -61,6 +61,8 @@ describe('ProductTable', () => {
     expect(filledHtml).toContain('支持数字资料交付；付款后发送下载说明。');
     expect(filledHtml).toContain('title="支持数字资料交付；付款后发送下载说明。"');
     expect(filledHtml).toContain('>知识库</button>');
+    expect(filledHtml).toContain('aria-label="测试商品的自动回复"');
+    expect(filledHtml).toContain('checked=""');
   });
 
   it('constrains the product table to the available page height', () => {

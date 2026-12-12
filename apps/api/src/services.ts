@@ -566,6 +566,10 @@ function validateProductWrite(input: Record<string, unknown>, patch: boolean): P
     if (input.priceMinor !== null && (!Number.isSafeInteger(input.priceMinor) || Number(input.priceMinor) < 0)) throw new ServiceError(422, 'VALIDATION_FAILED', 'priceMinor must be a non-negative integer');
     result.priceMinor = input.priceMinor === null ? null : Number(input.priceMinor);
   }
+  if (Object.prototype.hasOwnProperty.call(input, 'autoReplyEnabled') && input.autoReplyEnabled !== undefined) {
+    if (typeof input.autoReplyEnabled !== 'boolean') throw new ServiceError(422, 'VALIDATION_FAILED', 'autoReplyEnabled must be a boolean');
+    result.autoReplyEnabled = input.autoReplyEnabled;
+  }
   return result;
 }
 

@@ -67,6 +67,7 @@ export class XianyuImService {
   private readonly inboundInboxWorker: InboundInboxWorker;
   private inboundInboxWakeInFlight?: Promise<void>;
   private inboundInboxWakeRequested = false;
+  private readonly autoReplyEnqueueGate?: (input: { adminId: string; accountId: string; messageAt: string; itemRef?: string }) => Promise<boolean>;
 
   constructor(
     private readonly store: Store,
@@ -81,7 +82,9 @@ export class XianyuImService {
     private readonly imClientFactory: (options: XianyuImClientOptions) => XianyuImClient = options => new XianyuImClient(options),
     tradeRoleResolver?: ConversationTradeRoleResolver,
     maxAutoReplyMessageAgeMs = DEFAULT_AUTO_REPLY_MAX_MESSAGE_AGE_MS,
+    autoReplyEnqueueGate?: (input: { adminId: string; accountId: string; messageAt: string; itemRef?: string }) => Promise<boolean>,
   ) {
+    this.autoReplyEnqueueGate = autoReplyEnqueueGate;
     this.maxAutoReplyMessageAgeMs = maxAutoReplyMessageAgeMs > 0 ? maxAutoReplyMessageAgeMs : DEFAULT_AUTO_REPLY_MAX_MESSAGE_AGE_MS;
     this.tradeRoleResolver = tradeRoleResolver ?? new ConversationTradeRoleResolver(
       store,
@@ -677,6 +680,7 @@ export class XianyuImService {
           requireTrustedTimestamp: true,
         }).recent) continue;
         if (latestOutboundAt && parsed.createdAt <= latestOutboundAt) continue;
+        if (!(await this.admitAutoReply(adminId, accountId, parsed.createdAt, parsed.itemRef ?? conversationSnapshot.itemRef))) continue;
         const inbox = await this.store.enqueueInboundInbox({
           adminId,
           accountId,
@@ -1137,6 +1141,8 @@ export class XianyuImService {
         || normalizedCode === CONVERSATION_ROLE_UNVERIFIED
         || normalizedCode === HISTORICAL_MESSAGE_IGNORED
         || normalizedCode === 'AUTO_REPLY_DISABLED'
+        || normalizedCode === 'AUTO_REPLY_BEFORE_ENABLE'
+        || normalizedCode === 'PRODUCT_AUTO_REPLY_DISABLED'
       ) return;
       const classification = classifyXianyuFailure({ errorCode: normalizedCode });
       if (classification.kind === 'verification_required') {
@@ -1406,12 +1412,25 @@ export class XianyuImService {
     }).recent) {
       return { created: imported.created, ...(automation ? { automation } : {}) };
     }
+    if (!(await this.admitAutoReply(adminId, effectiveEvent.accountId, effectiveEvent.occurredAt, effectiveEvent.itemRef ?? conversation.itemRef))) {
+      return { created: imported.created, ...(automation ? { automation } : {}) };
+    }
     if (options.deferAutoReply) {
       await this.store.enqueueInboundInbox({ adminId, accountId: effectiveEvent.accountId, conversationId: conversation.id, inboundMessageId: imported.message.messageId, externalConversationRef: effectiveEvent.externalConversationRef, externalMessageRef: effectiveEvent.externalMessageRef, sourceEventId: effectiveEvent.sourceEventId ?? effectiveEvent.externalMessageRef, sourceSequence: effectiveEvent.sourceSequence });
       return { created: imported.created, ...(automation ? { automation } : {}) };
     }
     const autoReply = await this.autoReply.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: imported.message.messageId, senderName: effectiveEvent.senderName, requestId: `xianyu:auto-reply:${effectiveEvent.externalMessageRef}`, traceId: `xianyu:auto-reply:${effectiveEvent.externalMessageRef}`, sourceEventId: effectiveEvent.sourceEventId ?? effectiveEvent.externalMessageRef, sourceSequence: effectiveEvent.sourceSequence });
     return { created: imported.created, autoReply, ...(automation ? { automation } : {}) };
+  }
+
+  private async admitAutoReply(adminId: string, accountId: string, messageAt: string, itemRef?: string): Promise<boolean> {
+    if (!this.autoReplyEnqueueGate) return true;
+    try {
+      return await this.autoReplyEnqueueGate({ adminId, accountId, messageAt, itemRef });
+    } catch (error) {
+      console.warn(JSON.stringify({ component: 'xianyu-im', event: 'auto_reply_enqueue_gate_failed', accountId, errorCode: error instanceof Error ? error.message : 'AUTO_REPLY_ENQUEUE_GATE_FAILED' }));
+      return false;
+    }
   }
 
   async processInboundInbox(record: InboundInboxRecord): Promise<AutoReplyProcessResult | undefined> {

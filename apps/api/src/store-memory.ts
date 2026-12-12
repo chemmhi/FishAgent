@@ -469,6 +469,18 @@ export class MemoryStore implements Store {
     });
     return product ? toAutoReplyProductContext(product) : undefined;
   }
+  async findProductAutoReplyEnabled(adminId: string, accountId: string, itemRef: string): Promise<boolean> {
+    const ref = itemRef.trim();
+    if (!ref || !(await this.hasAccountScope(adminId, accountId))) return true;
+    const product = [...this.products.values()].find((candidate) => {
+      if (candidate.accountId !== accountId) return false;
+      if (candidate.id === ref || candidate.externalProductRef === ref) return true;
+      const xianyu = candidate.attributes.xianyu;
+      const refs = xianyu && typeof xianyu === 'object' && !Array.isArray(xianyu) ? (xianyu as { externalProductRefs?: unknown }).externalProductRefs : undefined;
+      return Array.isArray(refs) && refs.some((value) => String(value) === ref);
+    });
+    return product ? product.autoReplyEnabled !== false : true;
+  }
   async listAutoReplyProducts(adminId: string, query: AutoReplyProductListQuery): Promise<AutoReplyProductListResult> {
     const scopedAccountIds = new Set((await this.listScopes(adminId)).map((scope) => scope.accountId));
     const normalizedKeyword = normalizeProductSearchText(query.keyword);
@@ -829,7 +841,7 @@ export class MemoryStore implements Store {
     const duplicate = [...this.products.values()].find((product) => product.accountId === input.accountId && input.externalProductRef && product.externalProductRef === input.externalProductRef);
     if (duplicate) throw new Error('PRODUCT_DUPLICATE');
     const now = new Date().toISOString();
-    const product: ProductRecord = { id: createId(), accountId: input.accountId, externalProductRef: input.externalProductRef, title: input.title, description: input.description, categoryCode: input.categoryCode, attributes: input.attributes ?? {}, defaultReplyTemplate: input.defaultReplyTemplate, knowledgeBase: input.knowledgeBase, configVersion: 1, priceMinor: input.priceMinor, status: input.status ?? 'draft', source: 'local', createdAt: now, updatedAt: now, skuCount: 0, assetCount: 0, skus: [], assets: [] };
+    const product: ProductRecord = { id: createId(), accountId: input.accountId, externalProductRef: input.externalProductRef, title: input.title, description: input.description, categoryCode: input.categoryCode, attributes: input.attributes ?? {}, defaultReplyTemplate: input.defaultReplyTemplate, knowledgeBase: input.knowledgeBase, configVersion: 1, priceMinor: input.priceMinor, status: input.status ?? 'draft', source: 'local', autoReplyEnabled: true, createdAt: now, updatedAt: now, skuCount: 0, assetCount: 0, skus: [], assets: [] };
     this.products.set(product.id, product);
     return this.productDetail(product);
   }
@@ -879,7 +891,7 @@ export class MemoryStore implements Store {
       existing.updatedAt = now;
       return { action: 'updated', product: this.productDetail(existing) };
     }
-    const product: ProductRecord = { id: createId(), accountId: input.accountId, externalProductRef: input.item.externalProductRef, title: input.item.title, description: incomingDescription ?? detailDescription, categoryCode: input.item.categoryCode, attributes, configVersion: 1, priceMinor: input.item.priceMinor, status: 'published', source: 'xianyu', lastSyncedAt: input.syncedAt, xianyuUpdatedAt: input.item.xianyuUpdatedAt, xianyuListRank: input.item.xianyuListRank, sourcePayloadDigest: input.item.sourcePayloadDigest, createdAt: now, updatedAt: now, skuCount: 0, assetCount: 0, skus: [], assets: [] };
+    const product: ProductRecord = { id: createId(), accountId: input.accountId, externalProductRef: input.item.externalProductRef, title: input.item.title, description: incomingDescription ?? detailDescription, categoryCode: input.item.categoryCode, attributes, configVersion: 1, priceMinor: input.item.priceMinor, status: 'published', source: 'xianyu', autoReplyEnabled: true, lastSyncedAt: input.syncedAt, xianyuUpdatedAt: input.item.xianyuUpdatedAt, xianyuListRank: input.item.xianyuListRank, sourcePayloadDigest: input.item.sourcePayloadDigest, createdAt: now, updatedAt: now, skuCount: 0, assetCount: 0, skus: [], assets: [] };
     this.products.set(product.id, product);
     return { action: 'created', product: this.productDetail(product) };
   }
@@ -901,6 +913,7 @@ export class MemoryStore implements Store {
     if (input.patch.defaultReplyTemplate !== undefined) product.defaultReplyTemplate = input.patch.defaultReplyTemplate ?? undefined;
     if (input.patch.knowledgeBase !== undefined) product.knowledgeBase = input.patch.knowledgeBase ?? undefined;
     if (input.patch.priceMinor !== undefined) product.priceMinor = input.patch.priceMinor ?? undefined;
+    if (input.patch.autoReplyEnabled !== undefined) product.autoReplyEnabled = input.patch.autoReplyEnabled;
     product.configVersion += 1;
     product.updatedAt = new Date().toISOString();
     return this.productDetail(product);

@@ -133,6 +133,8 @@ export interface ProductRecord {
   xianyuUpdatedAt?: string;
   xianyuListRank?: number;
   sourcePayloadDigest?: string;
+  /** False keeps buyer messages for this product out of the auto-reply queue. Omitted means enabled. */
+  autoReplyEnabled?: boolean;
   createdAt: string;
   updatedAt: string;
   skuCount?: number;
@@ -568,6 +570,7 @@ export interface ProductPatch {
   defaultReplyTemplate?: string | null;
   knowledgeBase?: string | null;
   priceMinor?: number | null;
+  autoReplyEnabled?: boolean;
 }
 
 export type InviteStatus = 'active' | 'disabled' | 'used' | 'expired' | 'deleted';
@@ -1098,6 +1101,8 @@ export interface AutoReplyAgentConfig {
   /** Delay before the first automatic reply is sent. Zero disables the delay. */
   sendDelaySeconds: number;
   sendMode: AutoReplyAgentSendMode;
+  /** Set by the server when enabled transitions from false to true. Clients cannot choose this value. */
+  enabledAt?: string;
 }
 
 export interface AutoReplyAgentConfigRecord extends AutoReplyAgentConfig {
@@ -1555,6 +1560,7 @@ export interface Store {
   requeueExecutionOutbox(input: { scope: string; id: string; availableAt?: string }): Promise<AutoReplyOutboxRecord | undefined>;
   listProducts(adminId: string, query: ProductListQuery): Promise<ProductListResult>;
   getAutoReplyProduct(adminId: string, query: AutoReplyProductLookup): Promise<AutoReplyProductContext | undefined>;
+  findProductAutoReplyEnabled(adminId: string, accountId: string, itemRef: string): Promise<boolean>;
   listAutoReplyProducts(adminId: string, query: AutoReplyProductListQuery): Promise<AutoReplyProductListResult>;
   getProduct(adminId: string, productId: string): Promise<ProductRecord | undefined>;
   getProductAutomation(adminId: string, productId: string): Promise<ProductAutomationConfigRecord | undefined>;
