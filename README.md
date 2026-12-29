@@ -389,7 +389,7 @@ FishAgent/
   </tr>
 </table>
 
-> 微信群二维码标注有效期至 **2026 年 12 月 29 日**。如已过期，请通过 [Issue](https://github.com/chemmhi/FishAgent/issues) 反馈更新。
+> 微信群二维码标注有效期至 **2027 年 1 月 5 日**。如已过期，请通过 [Issue](https://github.com/chemmhi/FishAgent/issues) 反馈更新。
 
 ---
 
