@@ -43,6 +43,31 @@ export interface TailscaleDerpVerifierStatus {
   errorMessage?: string;
 }
 
+export interface TailscaleDerpServerStatus {
+  gatewayConfigured: boolean;
+  gatewayReachable: boolean;
+  running: boolean;
+  enabled: boolean;
+  publicIp?: string;
+  detectedPublicIp?: string;
+  derpPort: number;
+  stunPort: number;
+  certName?: string;
+  certExpiresAt?: string;
+  verifierReady: boolean;
+  lastError?: string;
+  errorMessage?: string;
+}
+
+export interface TailscaleDerpServerProbeResult {
+  status: 'reachable' | 'inconclusive' | 'unreachable';
+  localListening: boolean;
+  publicReachable: boolean;
+  certMatched: boolean;
+  latencyMs?: number;
+  message: string;
+}
+
 export interface TailscaleGatewayConfig {
   url?: string;
   token?: string;
@@ -67,6 +92,10 @@ export interface TailscaleGatewayClient {
   getDerpVerifierStatus?(): Promise<TailscaleDerpVerifierStatus>;
   ensureDerpVerifier?(input?: { authKey?: string; persist?: boolean }): Promise<TailscaleDerpVerifierStatus>;
   stopDerpVerifier?(options?: { purgeState?: boolean }): Promise<void>;
+  getDerpServerStatus?(): Promise<TailscaleDerpServerStatus>;
+  startDerpServer?(input: { publicIp: string }): Promise<TailscaleDerpServerStatus>;
+  stopDerpServer?(): Promise<TailscaleDerpServerStatus>;
+  probeDerpServer?(): Promise<TailscaleDerpServerProbeResult>;
 }
 
 export class HttpTailscaleGatewayClient implements TailscaleGatewayClient {
@@ -252,6 +281,116 @@ export class HttpTailscaleGatewayClient implements TailscaleGatewayClient {
     }
   }
 
+  async getDerpServerStatus(): Promise<TailscaleDerpServerStatus> {
+    if (!this.configured) {
+      return {
+        gatewayConfigured: false,
+        gatewayReachable: false,
+        running: false,
+        enabled: false,
+        derpPort: 8443,
+        stunPort: 3478,
+        verifierReady: false,
+        errorMessage: '服务端未配置 TAILSCALE_GATEWAY_URL，无法托管内置 DERP 中继',
+      };
+    }
+    try {
+      const data = await this.requestJson<Omit<TailscaleDerpServerStatus, 'gatewayConfigured' | 'gatewayReachable'>>(
+        '/v1/derp-server/status',
+        { method: 'GET' },
+      );
+      return {
+        ...data,
+        gatewayConfigured: true,
+        gatewayReachable: true,
+      };
+    } catch (error) {
+      return {
+        gatewayConfigured: true,
+        gatewayReachable: false,
+        running: false,
+        enabled: false,
+        derpPort: 8443,
+        stunPort: 3478,
+        verifierReady: false,
+        errorMessage: error instanceof Error ? error.message : '无法连接 tailscale-gateway 服务',
+      };
+    }
+  }
+
+  async startDerpServer(input: { publicIp: string }): Promise<TailscaleDerpServerStatus> {
+    if (!this.configured) {
+      throw new AccountProxyError('ACCOUNT_PROXY_UNREACHABLE', '服务端未启用 tailscale-gateway 托管服务，请通过 Compose 启动 tailscale-gateway');
+    }
+    try {
+      const data = await this.requestJson<Omit<TailscaleDerpServerStatus, 'gatewayConfigured' | 'gatewayReachable'>>(
+        '/v1/derp-server/start',
+        {
+          method: 'POST',
+          body: JSON.stringify({ publicIp: input.publicIp }),
+        },
+        20_000,
+      );
+      return {
+        ...data,
+        gatewayConfigured: true,
+        gatewayReachable: true,
+      };
+    } catch (error) {
+      if (error instanceof AccountProxyError) throw error;
+      throw new AccountProxyError(
+        'ACCOUNT_PROXY_UNREACHABLE',
+        `无法启动内置 DERP 中继：${error instanceof Error ? error.message : String(error)}`,
+        { statusCode: 502, retryable: true, cause: error },
+      );
+    }
+  }
+
+  async stopDerpServer(): Promise<TailscaleDerpServerStatus> {
+    if (!this.configured) {
+      throw new AccountProxyError('ACCOUNT_PROXY_UNREACHABLE', '服务端未启用 tailscale-gateway 托管服务，请通过 Compose 启动 tailscale-gateway');
+    }
+    try {
+      const data = await this.requestJson<Omit<TailscaleDerpServerStatus, 'gatewayConfigured' | 'gatewayReachable'>>(
+        '/v1/derp-server/stop',
+        { method: 'POST', body: '{}' },
+        10_000,
+      );
+      return {
+        ...data,
+        gatewayConfigured: true,
+        gatewayReachable: true,
+      };
+    } catch (error) {
+      if (error instanceof AccountProxyError) throw error;
+      throw new AccountProxyError(
+        'ACCOUNT_PROXY_UNREACHABLE',
+        `无法停止内置 DERP 中继：${error instanceof Error ? error.message : String(error)}`,
+        { statusCode: 502, retryable: true, cause: error },
+      );
+    }
+  }
+
+  async probeDerpServer(): Promise<TailscaleDerpServerProbeResult> {
+    if (!this.configured) {
+      throw new AccountProxyError('ACCOUNT_PROXY_UNREACHABLE', '服务端未启用 tailscale-gateway 托管服务，请通过 Compose 启动 tailscale-gateway');
+    }
+    try {
+      return await this.requestJson<TailscaleDerpServerProbeResult>(
+        '/v1/derp-server/probe',
+        { method: 'POST', body: '{}' },
+        15_000,
+      );
+    } catch (error) {
+      if (error instanceof AccountProxyError) throw error;
+      throw new AccountProxyError(
+        'ACCOUNT_PROXY_UNREACHABLE',
+        `无法探测内置 DERP 端口：${error instanceof Error ? error.message : String(error)}`,
+        { statusCode: 502, retryable: true, cause: error },
+      );
+    }
+  }
+
   private async requestJson<T>(pathname: string, init: RequestInit, timeoutMs = 15_000): Promise<T> {
     const response = await this.fetchImpl(`${this.baseUrl}${pathname}`, {
       ...init,
@@ -273,6 +412,9 @@ export class HttpTailscaleGatewayClient implements TailscaleGatewayClient {
       const message = typeof (parsed as { error?: unknown })?.error === 'string'
         ? String((parsed as { error?: unknown }).error)
         : `tailscale-gateway 返回 HTTP ${response.status}`;
+      if (response.status >= 400 && response.status < 500) {
+        throw new AccountProxyError('ACCOUNT_PROXY_CONFIG_INVALID', message, { statusCode: response.status, retryable: false });
+      }
       throw new AccountProxyError('ACCOUNT_PROXY_UNREACHABLE', message, { statusCode: 502, retryable: response.status >= 500 });
     }
     return parsed as T;

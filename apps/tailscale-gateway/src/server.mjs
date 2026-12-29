@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
+import { BuiltInDerpServerManager, DerpServerValidationError } from './derp-server.mjs';
 import { DERP_VERIFIER_INSTANCE_ID, TailscaleInstanceManager } from './manager.mjs';
 import { createSocks5Multiplexer } from './socks5-mux.mjs';
 
@@ -27,6 +28,7 @@ async function readJsonBody(req) {
 
 export function createGatewayServers({
   manager,
+  derpServer,
   token,
   logger = console,
 }) {
@@ -69,6 +71,33 @@ export function createGatewayServers({
       if (req.method === 'DELETE' && url.pathname === '/v1/derp-verifier') {
         const purgeState = url.searchParams.get('purge') === 'true';
         const result = await manager.stopDerpVerifier({ purgeState });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (derpServer && req.method === 'GET' && url.pathname === '/v1/derp-server/status') {
+        const result = await derpServer.getStatus();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (derpServer && req.method === 'POST' && url.pathname === '/v1/derp-server/start') {
+        const body = await readJsonBody(req);
+        const result = await derpServer.start({
+          publicIp: typeof body.publicIp === 'string' ? body.publicIp : '',
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (derpServer && req.method === 'POST' && url.pathname === '/v1/derp-server/stop') {
+        const result = await derpServer.stop();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (derpServer && req.method === 'POST' && url.pathname === '/v1/derp-server/probe') {
+        const result = await derpServer.probe();
         sendJson(res, 200, result);
         return;
       }
@@ -119,6 +148,10 @@ export function createGatewayServers({
 
       sendJson(res, 404, { error: 'Not found' });
     })().catch((error) => {
+      if (error instanceof DerpServerValidationError) {
+        sendJson(res, error.statusCode, { error: error.message });
+        return;
+      }
       logger.error?.('[tailscale-gateway:http] request error:', error instanceof Error ? error.message : String(error));
       sendJson(res, 500, { error: error instanceof Error ? error.message : 'Internal gateway error' });
     });
@@ -144,7 +177,12 @@ async function main() {
   const token = (process.env.TAILSCALE_GATEWAY_TOKEN ?? '').trim();
 
   const manager = new TailscaleInstanceManager();
-  const { httpServer, socksServer } = createGatewayServers({ manager, token });
+  const derpServer = new BuiltInDerpServerManager({
+    stateRoot: manager.stateRoot,
+    verifierSocketPath: manager.activeVerifierSocketPath(),
+    isVerifierReady: () => manager.isActiveVerifierReady(),
+  });
+  const { httpServer, socksServer } = createGatewayServers({ manager, derpServer, token });
 
   await Promise.all([
     new Promise((resolve, reject) => {
@@ -157,12 +195,13 @@ async function main() {
     }),
   ]);
 
-  console.log(`[tailscale-gateway] control http://${host}:${httpPort} socks5://${host}:${socksPort} serverAuthKey=${manager.hasDefaultAuthKey()}`);
-  void manager.restoreAll();
+  console.log(`[tailscale-gateway] control http://${host}:${httpPort} socks5://${host}:${socksPort} serverAuthKey=${manager.hasDefaultAuthKey()} derpPort=${derpServer.derpPort}`);
+  void manager.restoreAll().then(() => derpServer.restore());
 
   const stop = async () => {
     httpServer.close();
     socksServer.close();
+    await derpServer.shutdown();
     await manager.shutdown();
     process.exit(0);
   };

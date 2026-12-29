@@ -194,6 +194,19 @@ deploy_prepare_command '构建 tailscale-gateway 镜像' "$IMAGE_BUILD_TIMEOUT_S
   docker compose --progress plain -f "$COMPOSE_FILE" build tailscale-gateway
 deploy_prepare_command '构建业务镜像（API/Worker 共享）' "$IMAGE_BUILD_TIMEOUT_SECONDS" "$IMAGE_PREPARE_ATTEMPTS" \
   docker compose --progress plain -f "$COMPOSE_FILE" build api
+# 若宿主机仍在运行旧版独立部署的 tailscale-derp 容器，先优雅停止并移除，避免与内置 DERP 争抢 8443/3478 端口。
+# 不会删除任何数据卷；切换窗口内 Tailscale ACL（OmitDefaultRegions=false）会自动回退默认中继。
+legacy_derp_ids="$(docker ps -aq --filter 'name=^tailscale-derp-tailscale-derp-1$' --filter 'label=com.docker.compose.service=tailscale-derp' 2>/dev/null || true)"
+if [[ -z "$legacy_derp_ids" ]]; then
+  legacy_derp_ids="$(docker ps -aq --filter 'name=^tailscale-derp-tailscale-derp-1$' 2>/dev/null || true)"
+fi
+if [[ -n "$legacy_derp_ids" ]]; then
+  printf 'deploy-production: 检测到旧版独立 DERP 容器，正在平滑停止以释放内置中继端口\n'
+  for cid in $legacy_derp_ids; do
+    docker stop -t 10 "$cid" >/dev/null 2>&1 || true
+    docker rm -f "$cid" >/dev/null 2>&1 || true
+  done
+fi
 docker compose -f "$COMPOSE_FILE" up -d tailscale-gateway
 docker compose -f "$COMPOSE_FILE" run --rm --no-deps api node scripts/check-system-users.mjs
 docker compose -f "$COMPOSE_FILE" run --rm --no-deps api test -f scripts/verify-delivery-cutover.mjs \
@@ -317,4 +330,4 @@ frontend_mutation_started=0
 
 printf 'production deploy passed: sha=%s upstream=127.0.0.1:%s session=%s frontend=%s backup=%s\n' \
   "$release_sha" "$UPSTREAM_PORT" "$session_status" "$WEB_ROOT" "$frontend_backup"
-printf 'deploy-production: [提示] 若生产账号启用了 Tailscale 手机出口节点（尤其国内 4G/5G 移动流量），建议按 deploy/tailscale-derp/README.md 快捷部署国内自建 DERP 中继，避免切网回退海外中继导致高延迟或断连。\n'
+printf 'deploy-production: [提示] 若生产账号启用了 Tailscale 手机出口节点（尤其国内 4G/5G 移动流量），可直接在「系统设置 → 网络代理」一键启动本机内置 DERP 中继（免域名、免备案），或接入其他独立 DERP 服务器。\n'

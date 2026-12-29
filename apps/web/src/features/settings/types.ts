@@ -252,6 +252,31 @@ export interface TailscaleDerpVerifierStatusVM {
   errorMessage?: string;
 }
 
+export interface TailscaleDerpServerStatusVM {
+  gatewayConfigured: boolean;
+  gatewayReachable: boolean;
+  running: boolean;
+  enabled: boolean;
+  publicIp?: string;
+  detectedPublicIp?: string;
+  derpPort: number;
+  stunPort: number;
+  certName?: string;
+  certExpiresAt?: string;
+  verifierReady: boolean;
+  lastError?: string;
+  errorMessage?: string;
+}
+
+export interface TailscaleDerpServerProbeResultVM {
+  status: 'reachable' | 'inconclusive' | 'unreachable';
+  localListening: boolean;
+  publicReachable: boolean;
+  certMatched: boolean;
+  latencyMs?: number;
+  message: string;
+}
+
 export interface AccountProxyTestResultVM {
   ok: boolean;
   mode: AccountProxyMode;

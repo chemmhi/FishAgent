@@ -6,6 +6,8 @@ import type {
   AccountProxyTestInput,
   AccountProxyTestResultVM,
   TailscaleConnectInput,
+  TailscaleDerpServerProbeResultVM,
+  TailscaleDerpServerStatusVM,
   TailscaleDerpVerifierStatusVM,
   TailscaleGatewayStatusVM,
 } from './types';
@@ -48,6 +50,10 @@ export interface AccountProxyApi {
   getDerpVerifierStatus?(): Promise<TailscaleDerpVerifierStatusVM>;
   connectDerpVerifier?(authKey?: string): Promise<TailscaleDerpVerifierStatusVM>;
   disconnectDerpVerifier?(purgeState?: boolean): Promise<{ stopped: boolean }>;
+  getDerpServerStatus?(): Promise<TailscaleDerpServerStatusVM>;
+  startDerpServer?(publicIp: string): Promise<TailscaleDerpServerStatusVM>;
+  stopDerpServer?(): Promise<TailscaleDerpServerStatusVM>;
+  probeDerpServer?(): Promise<TailscaleDerpServerProbeResultVM>;
 }
 
 export function createAccountProxyApi(transport: Transport): AccountProxyApi {
@@ -128,6 +134,40 @@ export function createAccountProxyApi(transport: Transport): AccountProxyApi {
         await transport.post<{ stopped: boolean } | ApiEnvelope<{ stopped: boolean }>>(
           '/api/v1/settings/tailscale-derp/verifier/disconnect',
           { purgeState },
+        ),
+      );
+    },
+    async getDerpServerStatus() {
+      return unwrap(
+        await transport.get<TailscaleDerpServerStatusVM | ApiEnvelope<TailscaleDerpServerStatusVM>>(
+          '/api/v1/settings/tailscale-derp/server',
+        ),
+      );
+    },
+    async startDerpServer(publicIp) {
+      if (!transport.post) throw new Error('ACCOUNT_PROXY_MUTATION_UNAVAILABLE');
+      return unwrap(
+        await transport.post<TailscaleDerpServerStatusVM | ApiEnvelope<TailscaleDerpServerStatusVM>>(
+          '/api/v1/settings/tailscale-derp/server/start',
+          { publicIp },
+        ),
+      );
+    },
+    async stopDerpServer() {
+      if (!transport.post) throw new Error('ACCOUNT_PROXY_MUTATION_UNAVAILABLE');
+      return unwrap(
+        await transport.post<TailscaleDerpServerStatusVM | ApiEnvelope<TailscaleDerpServerStatusVM>>(
+          '/api/v1/settings/tailscale-derp/server/stop',
+          {},
+        ),
+      );
+    },
+    async probeDerpServer() {
+      if (!transport.post) throw new Error('ACCOUNT_PROXY_MUTATION_UNAVAILABLE');
+      return unwrap(
+        await transport.post<TailscaleDerpServerProbeResultVM | ApiEnvelope<TailscaleDerpServerProbeResultVM>>(
+          '/api/v1/settings/tailscale-derp/server/probe',
+          {},
         ),
       );
     },
@@ -248,6 +288,54 @@ export function createMockAccountProxyApi(): AccountProxyApi {
     },
     async disconnectDerpVerifier() {
       return { stopped: true };
+    },
+    async getDerpServerStatus() {
+      return {
+        gatewayConfigured: true,
+        gatewayReachable: true,
+        running: false,
+        enabled: false,
+        detectedPublicIp: '124.222.234.35',
+        derpPort: 8443,
+        stunPort: 3478,
+        verifierReady: true,
+      };
+    },
+    async startDerpServer(publicIp) {
+      return {
+        gatewayConfigured: true,
+        gatewayReachable: true,
+        running: true,
+        enabled: true,
+        publicIp,
+        derpPort: 8443,
+        stunPort: 3478,
+        certName: `sha256-raw:${'a'.repeat(64)}`,
+        certExpiresAt: '2027-12-29T00:00:00.000Z',
+        verifierReady: true,
+      };
+    },
+    async stopDerpServer() {
+      return {
+        gatewayConfigured: true,
+        gatewayReachable: true,
+        running: false,
+        enabled: false,
+        publicIp: '124.222.234.35',
+        derpPort: 8443,
+        stunPort: 3478,
+        verifierReady: true,
+      };
+    },
+    async probeDerpServer() {
+      return {
+        status: 'reachable',
+        localListening: true,
+        publicReachable: true,
+        certMatched: true,
+        latencyMs: 18,
+        message: '公网端口 TCP 8443 已放行且证书指纹一致（18 ms）。',
+      };
     },
   };
 }

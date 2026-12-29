@@ -1,3 +1,13 @@
+FROM golang:1.24-alpine AS derper-builder
+ARG GOPROXY=https://goproxy.cn,direct
+ARG DERPER_VERSION=v1.82.5
+ENV GOPROXY=${GOPROXY}
+ENV CGO_ENABLED=0
+ENV GOMEMLIMIT=512MiB
+ENV GOGC=50
+ENV GOMAXPROCS=1
+RUN go install -p 1 -trimpath -ldflags="-s -w" "tailscale.com/cmd/derper@${DERPER_VERSION}"
+
 FROM node:24-bookworm-slim AS tailscale-bin
 RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update \
@@ -16,15 +26,18 @@ ENV TZ=Asia/Shanghai
 ENV TAILSCALE_GATEWAY_HOST=0.0.0.0
 ENV TAILSCALE_GATEWAY_PORT=18090
 ENV TAILSCALE_GATEWAY_SOCKS_PORT=18091
+ENV TAILSCALE_DERP_PORT=8443
+ENV TAILSCALE_DERP_STUN_PORT=3478
 ENV TAILSCALE_STATE_ROOT=/var/lib/tailscale-gateway
 
+COPY --from=derper-builder /go/bin/derper /usr/local/bin/derper
 COPY --from=tailscale-bin /tmp/tailscale_1.104.7_amd64/tailscale /usr/local/bin/tailscale
 COPY --from=tailscale-bin /tmp/tailscale_1.104.7_amd64/tailscaled /usr/local/bin/tailscaled
 COPY --from=tailscale-bin /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY apps/tailscale-gateway/src ./src
 
 VOLUME ["/var/lib/tailscale-gateway"]
-EXPOSE 18090 18091
+EXPOSE 18090 18091 8443/tcp 3478/udp
 
 HEALTHCHECK --interval=10s --timeout=3s --retries=10 \
   CMD node -e "fetch('http://127.0.0.1:' + (process.env.TAILSCALE_GATEWAY_PORT || 18090) + '/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
