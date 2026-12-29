@@ -85,17 +85,22 @@ for (const kind of ['memory', 'postgres']) test(kind + ': platform-user isolatio
     await assert.rejects(() => f.runtime.piSkills.executeModelTool('pi_skill_install', { source: 'https://example.com/skill.zip' }, { adminId: b.id, accountId: accountB.id, instruction:'install', requestId:'x', traceId:'x' }), error => error.code === 'FORBIDDEN');
     for (const suffix of ['install', 'x/execute', 'x/login', 'x/enable']) assert.equal((await f.request('/api/v1/workspace/skills/' + suffix, { ...b, method: 'POST', key: suffix, body: { source:'https://example.com/skill.zip', command:'run' } })).status, 403);
   });
-  await t.test('invited-user model URLs/probes cannot reach arbitrary hosts; own trusted config still saves', async () => {
+  await t.test('invited-user model URLs allow public third-party APIs while still blocking internal/metadata SSRF hosts', async () => {
     const common = { adminId:b.id, accountId:accountB.id, role:'primary', provider:'openai', alias:'primary', model:'test', apiKey:'user-only-key', requestId:'x', traceId:'x' };
-    for (const baseUrl of ['http://127.0.0.1:8080', 'https://evil.example/v1', 'https://api.openai.com.evil.example/v1']) await assert.rejects(() => f.runtime.openaiSettings.save({ ...common, baseUrl }), error => error.code === 'MODEL_ORIGIN_NOT_ALLOWED');
-    await assert.rejects(() => f.runtime.openaiSettings.test({ ...common, baseUrl:'https://api.openai.com/v1', probeUrl:'http://169.254.169.254' }), error => error.code === 'MODEL_ORIGIN_NOT_ALLOWED');
-    const saved = await f.runtime.openaiSettings.save({ ...common, baseUrl:'https://api.openai.com/v1' });
+    for (const baseUrl of ['http://127.0.0.1:8080', 'http://localhost:11434/v1', 'http://169.254.169.254/v1', 'http://[::ffff:127.0.0.1]:8080/v1', 'http://postgres:5432/v1', 'https://user:pass@ai.seekmorrow.com/v1']) {
+      await assert.rejects(() => f.runtime.openaiSettings.save({ ...common, baseUrl }), error => error.code === 'MODEL_ORIGIN_NOT_ALLOWED', baseUrl);
+    }
+    await assert.rejects(() => f.runtime.openaiSettings.test({ ...common, baseUrl:'https://ai.seekmorrow.com/v1', probeUrl:'http://169.254.169.254' }), error => error.code === 'MODEL_ORIGIN_NOT_ALLOWED');
+    const saved = await f.runtime.openaiSettings.save({ ...common, baseUrl:'https://ai.seekmorrow.com/v1' });
     assert.equal(saved.apiKeyConfigured, true);
+    assert.equal(saved.baseUrl, 'https://ai.seekmorrow.com/v1');
     const resolved = await f.runtime.openaiSettings.resolveForRuntime(b.id, accountB.id);
     assert.equal(resolved[0].restrictedEndpoints, true); assert.equal(resolved[0].apiKey, 'user-only-key');
     const policy = new InvitedUserModelPolicy(f.runtime.store);
     let redirect;
-    await policy.fetch(async (_url, init) => { redirect=init.redirect; return new Response('{}'); })('https://api.openai.com/v1/models');
+    await policy.fetch(async (_url, init) => { redirect=init.redirect; return new Response('{}'); })('https://ai.seekmorrow.com/v1/models');
     assert.equal(redirect, 'error');
+    const strictPolicy = new InvitedUserModelPolicy(f.runtime.store, 'https://api.openai.com');
+    await assert.rejects(() => strictPolicy.restricted(b.id, { baseUrl: 'https://ai.seekmorrow.com/v1' }), error => error.code === 'MODEL_ORIGIN_NOT_ALLOWED');
   });
 });
