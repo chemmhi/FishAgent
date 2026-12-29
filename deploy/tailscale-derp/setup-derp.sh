@@ -17,9 +17,10 @@ if [[ ! -f .env ]]; then
   cat <<'EOF'
 [tailscale-derp] 已根据模板创建 deploy/tailscale-derp/.env。
 请先编辑 .env，至少填写：
-  1. DERP_DOMAIN（例如 derp.yourdomain.com，国内服务器需已备案域名）
+  1. DERP_DOMAIN（例如 derp.yourdomain.com 或复用主站域名，国内服务器需已备案域名）
   2. DERP_IPV4（可选，填写服务器公网 IPv4 可跳过客户端 DNS 解析）
-  3. manual 模式下将 TLS 证书放入 ./certs/<DERP_DOMAIN>.crt 与 ./certs/<DERP_DOMAIN>.key
+  3. DERP_VERIFY_CLIENTS（默认 true 防白嫖，可填入 DERP_TS_AUTHKEY 自动登录，留空则启动后打印一次性授权链接）
+  4. manual 模式下将 TLS 证书放入 ./certs/<DERP_DOMAIN>.crt 与 ./certs/<DERP_DOMAIN>.key
 完成后再次执行：
   bash deploy/tailscale-derp/setup-derp.sh
 EOF
@@ -36,6 +37,8 @@ DERP_PORT="${DERP_PORT:-8443}"
 DERP_STUN_PORT="${DERP_STUN_PORT:-3478}"
 DERP_CERT_MODE="${DERP_CERT_MODE:-manual}"
 DERP_CERTS_HOST_DIR="${DERP_CERTS_HOST_DIR:-./certs}"
+DERP_VERIFY_CLIENTS="${DERP_VERIFY_CLIENTS:-false}"
+DERP_TAILSCALE_SOCKET="${DERP_TAILSCALE_SOCKET:-}"
 DERP_REGION_ID="${DERP_REGION_ID:-900}"
 DERP_REGION_CODE="${DERP_REGION_CODE:-cn}"
 DERP_REGION_NAME="${DERP_REGION_NAME:-China-SelfHosted}"
@@ -51,6 +54,8 @@ DERP_OMIT_DEFAULT_REGIONS="${DERP_OMIT_DEFAULT_REGIONS:-false}"
   || fail "DERP_REGION_ID 必须为 900-999 的整数（当前值: ${DERP_REGION_ID}）。"
 [[ "$DERP_OMIT_DEFAULT_REGIONS" == "true" || "$DERP_OMIT_DEFAULT_REGIONS" == "false" ]] \
   || fail "DERP_OMIT_DEFAULT_REGIONS 必须为 true 或 false（当前值: ${DERP_OMIT_DEFAULT_REGIONS}）。"
+[[ "$DERP_VERIFY_CLIENTS" == "true" || "$DERP_VERIFY_CLIENTS" == "false" ]] \
+  || fail "DERP_VERIFY_CLIENTS 必须为 true 或 false（当前值: ${DERP_VERIFY_CLIENTS}）。"
 
 if [[ "$DERP_CERT_MODE" == "manual" ]]; then
   mkdir -p "$DERP_CERTS_HOST_DIR"
@@ -61,8 +66,44 @@ if [[ "$DERP_CERT_MODE" == "manual" ]]; then
   fi
 fi
 
-docker compose config --quiet
-docker compose up -d --build
+compose_profile_args=()
+use_sidecar=0
+if [[ "$DERP_VERIFY_CLIENTS" == "true" && -z "$DERP_TAILSCALE_SOCKET" ]]; then
+  compose_profile_args+=(--profile verify)
+  use_sidecar=1
+fi
+
+docker compose "${compose_profile_args[@]}" config --quiet
+docker compose "${compose_profile_args[@]}" up -d --build
+
+if (( use_sidecar == 1 )); then
+  printf '\n[tailscale-derp] 已启用内置客户端身份校验（tailscale-auth sidecar），正在检查登录状态...\n'
+  auth_url=""
+  backend_state=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    status_line="$(docker compose --profile verify exec -T tailscale-auth \
+      tailscale --socket=/var/run/tailscale/tailscaled.sock status --json 2>/dev/null \
+      | tr -d '\r\n' || true)"
+    if grep -Eq '"BackendState"[[:space:]]*:[[:space:]]*"Running"' <<<"$status_line"; then
+      backend_state="Running"
+      break
+    fi
+    auth_url="$(printf '%s' "$status_line" | sed -n 's/.*"AuthURL"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+    if [[ -n "$auth_url" ]]; then
+      break
+    fi
+    sleep 2
+  done
+
+  if [[ "$backend_state" == "Running" ]]; then
+    printf '[tailscale-derp] tailscale-auth 已登录你的 Tailnet，DERP 客户端校验已生效。\n'
+  elif [[ -n "$auth_url" ]]; then
+    printf '[tailscale-derp] 请在浏览器打开以下一次性授权链接，完成 DERP 校验节点登录：\n  %s\n' "$auth_url"
+  else
+    printf '[tailscale-derp] tailscale-auth 正在初始化，可稍后运行以下命令查看登录状态或授权链接：\n'
+    printf '  docker compose -f deploy/tailscale-derp/docker-compose.yml --profile verify logs -n 30 tailscale-auth\n'
+  fi
+fi
 
 cat <<EOF
 
@@ -118,5 +159,5 @@ cat <<'EOF'
 
 3. 验证是否生效：
    - 在手机或任意 Tailscale 客户端运行 `tailscale netcheck`（应出现你的自定义区域低延迟节点）
-   - 手机切到 4G/5G 移动流量后，在服务端执行 `tailscale ping <手机TailscaleIP>`，确认 via DERP(<你的RegionCode>) 且延迟降至几十毫秒。
+   - 手机切到 4G/5G 移动流量后，在服务端执行 `tailscale ping <手机TailscaleIP>`，确认 via DERP(<你的RegionCode>) 且延迟显著下降。
 EOF

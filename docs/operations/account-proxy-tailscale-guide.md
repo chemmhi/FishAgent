@@ -45,7 +45,7 @@
 2. 编辑生成的 `deploy/tailscale-derp/.env`，填入已备案域名 `DERP_DOMAIN`（可选填公网 `DERP_IPV4`），并在 `manual` 证书模式下将证书放入 `deploy/tailscale-derp/certs/<DERP_DOMAIN>.crt` 与 `.key`。
 3. 放行云服务器安全组端口：**TCP `8443`**（DERP HTTPS，默认避开 Nginx `443`）和 **UDP `3478`**（STUN）。
 4. 再次运行 `bash deploy/tailscale-derp/setup-derp.sh` 启动中继容器，并将终端输出的 `derpMap` JSON 合并粘贴到 Tailscale Admin Console → **Access Controls (ACL)** 中保存。
-5. 正式长期使用时，建议按 `deploy/tailscale-derp/README.md` 开启 `DERP_VERIFY_CLIENTS=true` 防止被公网陌生节点占用带宽。
+5. 模板默认开启 `DERP_VERIFY_CLIENTS=true`（自动拉起内置轻量 `tailscale-auth` 校验容器，不改宿主机路由、不依赖任何闲鱼账号，防止被公网陌生节点白嫖带宽）；若未填 `DERP_TS_AUTHKEY`，按脚本输出的链接完成一次网页授权即可持久化。
 
 ## 3. 备选方式：自定义 SOCKS5 / HTTP(S) 代理（常开电脑 / 既有代理服务）
 

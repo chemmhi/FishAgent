@@ -92,3 +92,27 @@ test('CLI env file takes precedence over stale or empty process.env values', asy
   assert.equal(parsed.derpMap.Regions['905'].Nodes[0].IPv4, '124.222.234.35');
   assert.equal(parsed.derpMap.Regions['905'].Nodes[0].DERPPort, 9443);
 });
+
+test('docker-compose.yml validates in both default mode and verify sidecar profile', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const path = await import('node:path');
+
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const composeFile = path.join(dir, 'docker-compose.yml');
+  const envFile = path.join(dir, '.env.example');
+
+  const defaultConfig = JSON.parse(execFileSync('docker', [
+    'compose', '--env-file', envFile, '-f', composeFile, 'config', '--format', 'json',
+  ], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+  assert.deepEqual(Object.keys(defaultConfig.services), ['tailscale-derp']);
+  assert.equal(defaultConfig.services['tailscale-derp'].environment.DERP_VERIFY_CLIENTS, 'true');
+
+  const verifyConfig = JSON.parse(execFileSync('docker', [
+    'compose', '--env-file', envFile, '-f', composeFile, '--profile', 'verify', 'config', '--format', 'json',
+  ], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+  assert.equal(Boolean(verifyConfig.services['tailscale-auth']), true);
+  assert.equal(Boolean(verifyConfig.services['tailscale-derp']), true);
+  assert.equal(verifyConfig.services['tailscale-auth'].environment.TS_USERSPACE, 'true');
+  assert.equal(verifyConfig.services['tailscale-auth'].environment.TS_SOCKET, '/var/run/tailscale/tailscaled.sock');
+});

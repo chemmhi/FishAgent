@@ -7,6 +7,7 @@ DERP_STUN_PORT="${DERP_STUN_PORT:-3478}"
 DERP_CERT_MODE="${DERP_CERT_MODE:-manual}"
 DERP_CERT_DIR="${DERP_CERT_DIR:-/app/certs}"
 DERP_VERIFY_CLIENTS="${DERP_VERIFY_CLIENTS:-false}"
+DERP_TAILSCALE_SOCKET="${DERP_TAILSCALE_SOCKET:-}"
 DERP_HTTP_PORT="${DERP_HTTP_PORT:--1}"
 
 if [ -z "$DERP_DOMAIN" ]; then
@@ -25,6 +26,9 @@ set -- \
 
 if [ "$DERP_VERIFY_CLIENTS" = "true" ]; then
   set -- "$@" -verify-clients
+  if [ -n "$DERP_TAILSCALE_SOCKET" ]; then
+    set -- "$@" -socket="$DERP_TAILSCALE_SOCKET"
+  fi
 fi
 
 exec /usr/local/bin/derper "$@"
