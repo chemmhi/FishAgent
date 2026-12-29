@@ -182,7 +182,7 @@ export class AccountProxyService {
         gatewayReachable: false,
         running: false,
         backendState: 'Unconfigured',
-        socketPath: '/var/lib/tailscale-gateway/sockets/derp-verifier.sock',
+        socketPath: '/var/lib/tailscale-gateway/sockets/active-verifier.sock',
         hasServerAuthKey: false,
         errorMessage: '服务端未启用 tailscale-gateway 托管服务',
       };

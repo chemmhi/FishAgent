@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 export const DERP_VERIFIER_INSTANCE_ID = '__derp_verifier__';
+export const ACTIVE_VERIFIER_SOCKET_NAME = 'active-verifier.sock';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -167,6 +168,45 @@ export class TailscaleInstanceManager {
     return next;
   }
 
+  activeVerifierSocketPath() {
+    return path.join(this.socketsRoot, ACTIVE_VERIFIER_SOCKET_NAME);
+  }
+
+  selectActiveVerifierTarget(preferredEntry) {
+    const isAlive = (entry) => Boolean(entry?.child && entry.child.exitCode === null && !entry.child.killed && entry.socketPath && existsSync(entry.socketPath));
+    if (preferredEntry && isAlive(preferredEntry) && preferredEntry.backendState === 'Running') {
+      return preferredEntry;
+    }
+    const candidates = [];
+    const dedicated = this.instances.get(DERP_VERIFIER_INSTANCE_ID);
+    if (dedicated) candidates.push(dedicated);
+    for (const [id, entry] of this.instances.entries()) {
+      if (id !== DERP_VERIFIER_INSTANCE_ID) candidates.push(entry);
+    }
+    const runningTarget = candidates.find((entry) => isAlive(entry) && entry.backendState === 'Running');
+    if (runningTarget) return runningTarget;
+    if (preferredEntry && isAlive(preferredEntry)) return preferredEntry;
+    return candidates.find((entry) => isAlive(entry));
+  }
+
+  refreshActiveVerifierSymlink(preferredEntry) {
+    if (!this.socketsRoot) return;
+    const linkPath = this.activeVerifierSocketPath();
+    const target = this.selectActiveVerifierTarget(preferredEntry);
+    if (!target) {
+      try { unlinkSync(linkPath); } catch { /* ignore */ }
+      return;
+    }
+    const tmpLink = `${linkPath}.${process.pid}.tmp`;
+    try { unlinkSync(tmpLink); } catch { /* ignore */ }
+    try {
+      symlinkSync(path.basename(target.socketPath), tmpLink);
+      renameSync(tmpLink, linkPath);
+    } catch {
+      try { unlinkSync(tmpLink); } catch { /* ignore */ }
+    }
+  }
+
   pathsForAccount(accountId) {
     if (accountId === DERP_VERIFIER_INSTANCE_ID) {
       const dirName = 'derp-verifier';
@@ -260,21 +300,26 @@ export class TailscaleInstanceManager {
       this.logger.warn?.(`[tailscale-gateway] tailscaled exited for account=${accountId} code=${code} signal=${signal}`);
       if (this.instances.get(accountId) === entry) {
         this.instances.delete(accountId);
+        this.refreshActiveVerifierSymlink();
       }
     });
     child.once('error', () => {
       entry.exitNodeIp = undefined;
       this.instances.delete(accountId);
+      this.refreshActiveVerifierSymlink();
     });
 
     this.instances.set(accountId, entry);
     await this.waitForDaemonSocket(socketPath, child);
+    this.refreshActiveVerifierSymlink();
     return entry;
   }
 
   async readRawStatus(entry) {
     const { stdout } = await this.runTailscaleCli(entry.socketPath, ['status', '--json'], 8_000);
-    return parseTailscaleStatusJson(stdout);
+    const parsed = parseTailscaleStatusJson(stdout);
+    entry.backendState = parsed.backendState;
+    return parsed;
   }
 
   isExitNodeConfirmed(status, requestedExitNodeIp) {
@@ -481,6 +526,7 @@ export class TailscaleInstanceManager {
       }
       try { unlinkSync(entry.socketPath); } catch { /* ignore */ }
       this.instances.delete(accountId);
+      this.refreshActiveVerifierSymlink();
     }
 
     if (options.purgeState) {
@@ -511,16 +557,17 @@ export class TailscaleInstanceManager {
     });
   }
 
-  formatDerpVerifierStatus(entry, status) {
-    const { socketPath, hostname } = this.pathsForAccount(DERP_VERIFIER_INSTANCE_ID);
+  formatDerpVerifierStatus(entry, status, shared = false) {
+    const socketPath = this.activeVerifierSocketPath();
     return {
       running: status.backendState === 'Running',
       backendState: status.backendState,
       authUrl: status.backendState === 'Running' ? undefined : status.authUrl,
       selfIp: status.selfIp,
-      selfHostName: status.selfHostName ?? entry?.hostname ?? hostname,
+      selfHostName: status.selfHostName ?? entry?.hostname ?? 'fishagent-derp-verifier',
       selfRelay: status.selfRelay,
       socketPath,
+      sharedFromAccount: shared,
       hasServerAuthKey: this.hasDefaultAuthKey(),
     };
   }
@@ -529,16 +576,43 @@ export class TailscaleInstanceManager {
     return this.withAccountLock(DERP_VERIFIER_INSTANCE_ID, async () => {
       const saved = this.manifest.derpVerifier;
       const existing = this.instances.get(DERP_VERIFIER_INSTANCE_ID);
-      if (!existing || !existing.child || existing.child.exitCode !== null) {
-        if (!saved?.enabled) {
-          return this.formatDerpVerifierStatus(undefined, { backendState: 'NotStarted' });
+      if (existing && existing.child && existing.child.exitCode === null) {
+        const status = await this.readRawStatus(existing);
+        existing.backendState = status.backendState;
+        if (status.backendState === 'Running') {
+          this.refreshActiveVerifierSymlink(existing);
+          return this.formatDerpVerifierStatus(existing, status, false);
         }
+      } else if (saved?.enabled) {
         const restored = await this.ensureDaemonRunning(DERP_VERIFIER_INSTANCE_ID);
         const status = await this.readRawStatus(restored);
-        return this.formatDerpVerifierStatus(restored, status);
+        restored.backendState = status.backendState;
+        if (status.backendState === 'Running') {
+          this.refreshActiveVerifierSymlink(restored);
+          return this.formatDerpVerifierStatus(restored, status, false);
+        }
       }
-      const status = await this.readRawStatus(existing);
-      return this.formatDerpVerifierStatus(existing, status);
+
+      // Reuse any live account Tailnet instance automatically so users never need a second authorization.
+      for (const [id, entry] of this.instances.entries()) {
+        if (id === DERP_VERIFIER_INSTANCE_ID || !entry?.child || entry.child.exitCode !== null || entry.child.killed) continue;
+        try {
+          const status = await this.readRawStatus(entry);
+          entry.backendState = status.backendState;
+          if (status.backendState === 'Running') {
+            this.refreshActiveVerifierSymlink(entry);
+            return this.formatDerpVerifierStatus(entry, status, true);
+          }
+        } catch {
+          // Try next live instance.
+        }
+      }
+
+      if (existing && existing.child && existing.child.exitCode === null) {
+        const status = await this.readRawStatus(existing);
+        return this.formatDerpVerifierStatus(existing, status, false);
+      }
+      return this.formatDerpVerifierStatus(undefined, { backendState: 'NotStarted' }, false);
     });
   }
 
@@ -665,5 +739,6 @@ export class TailscaleInstanceManager {
       }
     }));
     this.instances.clear();
+    this.refreshActiveVerifierSymlink();
   }
 }

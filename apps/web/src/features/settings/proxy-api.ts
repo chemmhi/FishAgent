@@ -229,7 +229,7 @@ export function createMockAccountProxyApi(): AccountProxyApi {
         running: false,
         backendState: 'NotStarted',
         selfHostName: 'fishagent-derp-verifier',
-        socketPath: '/var/lib/tailscale-gateway/sockets/derp-verifier.sock',
+        socketPath: '/var/lib/tailscale-gateway/sockets/active-verifier.sock',
         hasServerAuthKey: false,
       };
     },
@@ -242,7 +242,7 @@ export function createMockAccountProxyApi(): AccountProxyApi {
         authUrl: authKey ? undefined : 'https://login.tailscale.com/a/mock-derp-verifier',
         selfIp: authKey ? '100.88.0.20' : undefined,
         selfHostName: 'fishagent-derp-verifier',
-        socketPath: '/var/lib/tailscale-gateway/sockets/derp-verifier.sock',
+        socketPath: '/var/lib/tailscale-gateway/sockets/active-verifier.sock',
         hasServerAuthKey: false,
       };
     },

@@ -542,7 +542,7 @@ export function AccountProxyPanel({
         </Form>
 
         {canManageDerpVerifier && (
-          <TailscaleDerpGuideCard controller={controller} defaultExpanded={isTailscaleMode} />
+          <TailscaleDerpGuideCard controller={controller} />
         )}
       </div>
     </>

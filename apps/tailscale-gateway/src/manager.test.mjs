@@ -215,7 +215,7 @@ test('derp-verifier uses dedicated fixed socket path and is never exposed as a S
 
   const initial = await manager.getDerpVerifierStatus();
   assert.equal(initial.running, false);
-  assert.match(initial.socketPath, /derp-verifier\.sock$/);
+  assert.match(initial.socketPath, /active-verifier\.sock$/);
 
   connected = true;
   const ensured = await manager.ensureDerpVerifier({ authKey: 'tskey-auth-demo' });
@@ -225,4 +225,47 @@ test('derp-verifier uses dedicated fixed socket path and is never exposed as a S
 
   await manager.stopDerpVerifier({ purgeState: false });
   assert.equal(manager.manifest.derpVerifier?.enabled, false);
+});
+
+test('getDerpVerifierStatus automatically reuses a live account Tailnet instance without requiring a second auth', async () => {
+  const { manager } = managerHarness();
+  manager.socketsRoot = '/var/lib/tailscale-gateway/sockets';
+  manager.readRawStatus = async () => ({
+    backendState: 'Running',
+    selfIp: '100.65.210.68',
+    selfHostName: 'fishagent-acc-a',
+    selfRelay: 'cn',
+    exitNodes: [],
+  });
+  const status = await manager.getDerpVerifierStatus();
+  assert.equal(status.running, true);
+  assert.equal(status.sharedFromAccount, true);
+  assert.equal(status.selfIp, '100.65.210.68');
+  assert.match(status.socketPath, /active-verifier\.sock$/);
+});
+
+test('selectActiveVerifierTarget prefers authenticated Running instance over NeedsLogin verifier and clears on shutdown', async (t) => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'ts-verifier-sel-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const sockVerifier = path.join(dir, 'derp-verifier.sock');
+  const sockAccount = path.join(dir, 'acc-2.sock');
+  writeFileSync(sockVerifier, '');
+  writeFileSync(sockAccount, '');
+
+  const { manager } = managerHarness();
+  manager.socketsRoot = dir;
+  manager.instances = new Map([
+    [DERP_VERIFIER_INSTANCE_ID, { accountId: DERP_VERIFIER_INSTANCE_ID, socketPath: sockVerifier, backendState: 'NeedsLogin', child: { exitCode: null, killed: false, kill: () => {} } }],
+    ['acc-2', { accountId: 'acc-2', socketPath: sockAccount, backendState: 'Running', child: { exitCode: null, killed: false, kill: () => {} } }],
+  ]);
+
+  const picked = manager.selectActiveVerifierTarget();
+  assert.equal(picked?.accountId, 'acc-2');
+
+  await manager.shutdown();
+  assert.equal(manager.selectActiveVerifierTarget(), undefined);
 });

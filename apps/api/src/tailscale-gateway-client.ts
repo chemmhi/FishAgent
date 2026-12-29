@@ -38,6 +38,7 @@ export interface TailscaleDerpVerifierStatus {
   selfHostName?: string;
   selfRelay?: string;
   socketPath: string;
+  sharedFromAccount?: boolean;
   hasServerAuthKey: boolean;
   errorMessage?: string;
 }
@@ -173,7 +174,7 @@ export class HttpTailscaleGatewayClient implements TailscaleGatewayClient {
   }
 
   async getDerpVerifierStatus(): Promise<TailscaleDerpVerifierStatus> {
-    const defaultSocketPath = '/var/lib/tailscale-gateway/sockets/derp-verifier.sock';
+    const defaultSocketPath = '/var/lib/tailscale-gateway/sockets/active-verifier.sock';
     if (!this.configured) {
       return {
         gatewayConfigured: false,
@@ -227,7 +228,7 @@ export class HttpTailscaleGatewayClient implements TailscaleGatewayClient {
       );
       return {
         ...data,
-        socketPath: data.socketPath || '/var/lib/tailscale-gateway/sockets/derp-verifier.sock',
+        socketPath: data.socketPath || '/var/lib/tailscale-gateway/sockets/active-verifier.sock',
         gatewayConfigured: true,
         gatewayReachable: true,
       };
