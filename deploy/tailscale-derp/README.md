@@ -14,7 +14,15 @@
    - **TCP `8443`**（可改，默认避开 Nginx `443`）
    - **UDP `3478`**（STUN）
 
-## 2. 快捷部署（3 步完成，默认开启防白嫖校验）
+## 2. 快捷部署（推荐直接通过 FishAgent 网页设置页一键引导）
+
+### 方式 A：同机部署（最推荐，网页内一键授权、零命令行收发链接、零额外内存）
+1. 登录 FishAgent 管理后台，进入 **「系统设置 → 网络代理」**，展开底部的 **「国内自建 DERP 中继与防白嫖校验」** 卡片；
+2. 在 **步骤 1** 直接完成防白嫖校验节点（`fishagent-derp-verifier`）的网页授权（支持 Auth Key 或浏览器一键授权，完全不绑定任何闲鱼账号，删除闲鱼账号不受影响）；
+3. 在 **步骤 2** 填入域名与端口，一键复制生成的启动命令在服务器执行（脚本会自动通过 `DERP_GATEWAY_VOLUME` 只读挂载托管网关数据卷并指向固定 `/var/lib/tailscale-gateway/sockets/derp-verifier.sock`）；
+4. 在 **步骤 3** 一键复制 `derpMap` JSON 并粘贴到 Tailscale Admin Console → Access Controls 保存即可。
+
+### 方式 B：独立服务器部署（内置 `tailscale-auth` sidecar）
 
 ```bash
 # 1. 初始化配置

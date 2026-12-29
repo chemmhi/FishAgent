@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { TailscaleInstanceManager } from './manager.mjs';
+import { DERP_VERIFIER_INSTANCE_ID, TailscaleInstanceManager } from './manager.mjs';
 import { createSocks5Multiplexer } from './socks5-mux.mjs';
 
 function sendJson(res, status, payload) {
@@ -50,9 +50,36 @@ export function createGatewayServers({
         }
       }
 
+      if (req.method === 'GET' && url.pathname === '/v1/derp-verifier/status') {
+        const result = await manager.getDerpVerifierStatus();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/v1/derp-verifier/ensure') {
+        const body = await readJsonBody(req);
+        const result = await manager.ensureDerpVerifier({
+          authKey: typeof body.authKey === 'string' ? body.authKey : undefined,
+          persist: body.persist !== false,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === 'DELETE' && url.pathname === '/v1/derp-verifier') {
+        const purgeState = url.searchParams.get('purge') === 'true';
+        const result = await manager.stopDerpVerifier({ purgeState });
+        sendJson(res, 200, result);
+        return;
+      }
+
       const statusMatch = url.pathname.match(/^\/v1\/instances\/([^/]+)\/status$/);
       if (req.method === 'GET' && statusMatch) {
         const accountId = decodeURIComponent(statusMatch[1]);
+        if (accountId === DERP_VERIFIER_INSTANCE_ID) {
+          sendJson(res, 400, { error: 'Reserved instance id' });
+          return;
+        }
         const result = await manager.getStatus(accountId);
         sendJson(res, 200, result);
         return;
@@ -61,6 +88,10 @@ export function createGatewayServers({
       const ensureMatch = url.pathname.match(/^\/v1\/instances\/([^/]+)\/ensure$/);
       if (req.method === 'POST' && ensureMatch) {
         const accountId = decodeURIComponent(ensureMatch[1]);
+        if (accountId === DERP_VERIFIER_INSTANCE_ID) {
+          sendJson(res, 400, { error: 'Reserved instance id' });
+          return;
+        }
         const body = await readJsonBody(req);
         const result = await manager.ensureConnected(accountId, {
           authKey: typeof body.authKey === 'string' ? body.authKey : undefined,
@@ -76,6 +107,10 @@ export function createGatewayServers({
       const deleteMatch = url.pathname.match(/^\/v1\/instances\/([^/]+)$/);
       if (req.method === 'DELETE' && deleteMatch) {
         const accountId = decodeURIComponent(deleteMatch[1]);
+        if (accountId === DERP_VERIFIER_INSTANCE_ID) {
+          sendJson(res, 400, { error: 'Reserved instance id' });
+          return;
+        }
         const purgeState = url.searchParams.get('purge') === 'true';
         const result = await manager.stopInstance(accountId, { purgeState });
         sendJson(res, 200, result);

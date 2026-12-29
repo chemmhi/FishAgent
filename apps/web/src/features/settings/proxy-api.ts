@@ -6,6 +6,7 @@ import type {
   AccountProxyTestInput,
   AccountProxyTestResultVM,
   TailscaleConnectInput,
+  TailscaleDerpVerifierStatusVM,
   TailscaleGatewayStatusVM,
 } from './types';
 
@@ -44,6 +45,9 @@ export interface AccountProxyApi {
   getTailscaleStatus?(accountId: string): Promise<TailscaleGatewayStatusVM>;
   connectTailscale?(input: TailscaleConnectInput): Promise<TailscaleGatewayStatusVM>;
   disconnectTailscale?(accountId: string, purgeState?: boolean): Promise<{ stopped: boolean }>;
+  getDerpVerifierStatus?(): Promise<TailscaleDerpVerifierStatusVM>;
+  connectDerpVerifier?(authKey?: string): Promise<TailscaleDerpVerifierStatusVM>;
+  disconnectDerpVerifier?(purgeState?: boolean): Promise<{ stopped: boolean }>;
 }
 
 export function createAccountProxyApi(transport: Transport): AccountProxyApi {
@@ -98,6 +102,31 @@ export function createAccountProxyApi(transport: Transport): AccountProxyApi {
       return unwrap(
         await transport.post<{ stopped: boolean } | ApiEnvelope<{ stopped: boolean }>>(
           `/api/v1/accounts/${encodeURIComponent(accountId)}/proxy/tailscale/disconnect`,
+          { purgeState },
+        ),
+      );
+    },
+    async getDerpVerifierStatus() {
+      return unwrap(
+        await transport.get<TailscaleDerpVerifierStatusVM | ApiEnvelope<TailscaleDerpVerifierStatusVM>>(
+          '/api/v1/settings/tailscale-derp/verifier',
+        ),
+      );
+    },
+    async connectDerpVerifier(authKey) {
+      if (!transport.post) throw new Error('ACCOUNT_PROXY_MUTATION_UNAVAILABLE');
+      return unwrap(
+        await transport.post<TailscaleDerpVerifierStatusVM | ApiEnvelope<TailscaleDerpVerifierStatusVM>>(
+          '/api/v1/settings/tailscale-derp/verifier/connect',
+          authKey ? { authKey } : {},
+        ),
+      );
+    },
+    async disconnectDerpVerifier(purgeState = false) {
+      if (!transport.post) throw new Error('ACCOUNT_PROXY_MUTATION_UNAVAILABLE');
+      return unwrap(
+        await transport.post<{ stopped: boolean } | ApiEnvelope<{ stopped: boolean }>>(
+          '/api/v1/settings/tailscale-derp/verifier/disconnect',
           { purgeState },
         ),
       );
@@ -191,6 +220,33 @@ export function createMockAccountProxyApi(): AccountProxyApi {
       };
     },
     async disconnectTailscale() {
+      return { stopped: true };
+    },
+    async getDerpVerifierStatus() {
+      return {
+        gatewayConfigured: true,
+        gatewayReachable: true,
+        running: false,
+        backendState: 'NotStarted',
+        selfHostName: 'fishagent-derp-verifier',
+        socketPath: '/var/lib/tailscale-gateway/sockets/derp-verifier.sock',
+        hasServerAuthKey: false,
+      };
+    },
+    async connectDerpVerifier(authKey) {
+      return {
+        gatewayConfigured: true,
+        gatewayReachable: true,
+        running: Boolean(authKey),
+        backendState: authKey ? 'Running' : 'NeedsLogin',
+        authUrl: authKey ? undefined : 'https://login.tailscale.com/a/mock-derp-verifier',
+        selfIp: authKey ? '100.88.0.20' : undefined,
+        selfHostName: 'fishagent-derp-verifier',
+        socketPath: '/var/lib/tailscale-gateway/sockets/derp-verifier.sock',
+        hasServerAuthKey: false,
+      };
+    },
+    async disconnectDerpVerifier() {
       return { stopped: true };
     },
   };

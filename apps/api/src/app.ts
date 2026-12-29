@@ -205,14 +205,15 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
     testIpUrls: config.accountProxyTestIpUrls,
     testXianyuUrl: config.accountProxyTestXianyuUrl,
     audit: async (input) => {
+      const target = input.accountId ?? 'derp-verifier';
       await store.recordAudit({
         id: createId(),
         actorType: 'admin',
         actorId: input.adminId,
         action: input.action,
-        targetRef: input.accountId,
-        requestId: input.requestId ?? `proxy:${input.accountId}`,
-        traceId: input.traceId ?? `proxy:${input.accountId}`,
+        targetRef: target,
+        requestId: input.requestId ?? `proxy:${target}`,
+        traceId: input.traceId ?? `proxy:${target}`,
         payloadDigest: digestJson(input.payload ?? {}),
         accountId: input.accountId,
         createdAt: new Date().toISOString(),
@@ -1077,6 +1078,36 @@ async function dispatch(runtime: AppRuntime, ctx: RequestContext, response: Serv
   if (autoReplyRunDetailMatch && ctx.method === 'GET') {
     const detail = await runtime.autoReplyActivity.detail({ adminId: authContext.admin.id, runId: decodeURIComponent(autoReplyRunDetailMatch[1]) });
     return { statusCode: 200, body: success(ctx, detail).body };
+  }
+
+  if (ctx.path === '/api/v1/settings/tailscale-derp/verifier' && ctx.method === 'GET') {
+    if (authContext.admin.role !== 'admin') throw new ServiceError(403, 'FORBIDDEN', '仅平台管理员可管理 DERP 防白嫖校验节点');
+    const status = await runtime.accountProxy.getDerpVerifierStatus();
+    return { statusCode: 200, body: success(ctx, status).body };
+  }
+  if (ctx.path === '/api/v1/settings/tailscale-derp/verifier/connect' && ctx.method === 'POST') {
+    if (authContext.admin.role !== 'admin') throw new ServiceError(403, 'FORBIDDEN', '仅平台管理员可管理 DERP 防白嫖校验节点');
+    await auth.validateCsrf(authContext, ctx.headers, ctx.cookies);
+    const body = ctx.body as Record<string, unknown>;
+    const status = await runtime.accountProxy.connectDerpVerifier({
+      adminId: authContext.admin.id,
+      authKey: optionalString(body.authKey),
+      requestId: ctx.requestId,
+      traceId: ctx.traceId,
+    });
+    return { statusCode: 200, body: success(ctx, status).body };
+  }
+  if (ctx.path === '/api/v1/settings/tailscale-derp/verifier/disconnect' && ctx.method === 'POST') {
+    if (authContext.admin.role !== 'admin') throw new ServiceError(403, 'FORBIDDEN', '仅平台管理员可管理 DERP 防白嫖校验节点');
+    await auth.validateCsrf(authContext, ctx.headers, ctx.cookies);
+    const body = ctx.body as Record<string, unknown>;
+    const result = await runtime.accountProxy.disconnectDerpVerifier({
+      adminId: authContext.admin.id,
+      purgeState: body.purgeState === true,
+      requestId: ctx.requestId,
+      traceId: ctx.traceId,
+    });
+    return { statusCode: 200, body: success(ctx, result).body };
   }
 
   if (ctx.path === '/api/v1/settings/agent' && ctx.method === 'GET') {

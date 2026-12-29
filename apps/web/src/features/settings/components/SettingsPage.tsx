@@ -97,7 +97,7 @@ export function SettingsPage({ adminRole, inviteApi, api: providedApi, agentApi:
               : activeTab === 'autoReply'
                 ? <AutoReplyAgentPanel key={currentAccountId ?? ''} controller={agentController} accountName={selectedAccount?.displayName} accountId={currentAccountId} />
                 : activeTab === 'proxy'
-                  ? <AccountProxyPanel key={currentAccountId ?? ''} controller={proxyController} accountName={selectedAccount?.displayName} accountId={currentAccountId} onSaved={() => { void refreshAccounts(); }} />
+                  ? <AccountProxyPanel key={currentAccountId ?? ''} controller={proxyController} accountName={selectedAccount?.displayName} accountId={currentAccountId} canManageDerpVerifier={adminRole === 'admin'} onSaved={() => { void refreshAccounts(); }} />
                   : <OpenAISettingsPanel key={currentAccountId ?? ''} accountId={currentAccountId ?? ''} accountName={selectedAccount?.displayName} api={openaiApi} modelApi={modelApi} accountsLoading={accountsLoading} accountsError={accountsError} />}
         </div>
       </div>

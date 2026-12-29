@@ -30,6 +30,7 @@ function makeController(overrides: Partial<AccountProxySettingsController> = {})
     },
     testState: { phase: 'idle', result: null, error: null },
     tailscaleState: { phase: 'idle', status: null, error: null },
+    derpVerifierState: { phase: 'idle', status: null, error: null },
     reload: vi.fn(async () => undefined),
     save: vi.fn(async () => undefined),
     test: vi.fn(async () => null),
@@ -37,6 +38,9 @@ function makeController(overrides: Partial<AccountProxySettingsController> = {})
     refreshTailscaleStatus: vi.fn(async () => null),
     connectTailscale: vi.fn(async () => null),
     disconnectTailscale: vi.fn(async () => undefined),
+    refreshDerpVerifierStatus: vi.fn(async () => null),
+    connectDerpVerifier: vi.fn(async () => null),
+    disconnectDerpVerifier: vi.fn(async () => undefined),
     ...overrides,
   };
 }

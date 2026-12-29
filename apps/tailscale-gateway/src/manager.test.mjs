@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseTailscaleStatusJson, TailscaleInstanceManager } from './manager.mjs';
+import { DERP_VERIFIER_INSTANCE_ID, parseTailscaleStatusJson, TailscaleInstanceManager } from './manager.mjs';
 
 function managerHarness() {
   const manager = Object.create(TailscaleInstanceManager.prototype);
@@ -184,4 +184,45 @@ test('parseTailscaleStatusJson includes relay and direct address diagnostics', (
   assert.deepEqual(parsed.health, ['derp warning']);
   assert.equal(parsed.exitNodes[0].relay, 'lax');
   assert.equal(parsed.exitNodes[0].curAddr, undefined);
+});
+
+test('derp-verifier uses dedicated fixed socket path and is never exposed as a SOCKS5 upstream', async () => {
+  const { manager } = managerHarness();
+  manager.accountsRoot = '/var/lib/tailscale-gateway/accounts';
+  manager.socketsRoot = '/var/lib/tailscale-gateway/sockets';
+  const verifierPaths = manager.pathsForAccount(DERP_VERIFIER_INSTANCE_ID);
+  assert.equal(verifierPaths.hostname, 'fishagent-derp-verifier');
+  assert.match(verifierPaths.socketPath, /derp-verifier\.sock$/);
+
+  const verifierEntry = {
+    accountId: DERP_VERIFIER_INSTANCE_ID,
+    hostname: verifierPaths.hostname,
+    socketPath: verifierPaths.socketPath,
+    socksPort: 4321,
+    child: { exitCode: null, killed: false, kill: () => {} },
+    exitNodeIp: '100.64.0.1',
+  };
+  manager.instances.set(DERP_VERIFIER_INSTANCE_ID, verifierEntry);
+  assert.equal(manager.resolveSocksUpstream(DERP_VERIFIER_INSTANCE_ID), null);
+  assert.equal(manager.resolveSocksUpstream(DERP_VERIFIER_INSTANCE_ID, '100.64.0.1'), null);
+
+  manager.ensureDaemonRunning = async () => verifierEntry;
+  manager.runTailscaleCli = async () => ({ stdout: '', stderr: '' });
+  let connected = false;
+  manager.readRawStatus = async () => (connected
+    ? { backendState: 'Running', selfIp: '100.88.0.20', selfHostName: 'fishagent-derp-verifier', selfRelay: 'cn', exitNodes: [] }
+    : { backendState: 'NeedsLogin', authUrl: 'https://login.tailscale.com/a/demo-verifier', exitNodes: [] });
+
+  const initial = await manager.getDerpVerifierStatus();
+  assert.equal(initial.running, false);
+  assert.match(initial.socketPath, /derp-verifier\.sock$/);
+
+  connected = true;
+  const ensured = await manager.ensureDerpVerifier({ authKey: 'tskey-auth-demo' });
+  assert.equal(ensured.running, true);
+  assert.equal(ensured.selfIp, '100.88.0.20');
+  assert.equal(manager.manifest.derpVerifier?.enabled, true);
+
+  await manager.stopDerpVerifier({ purgeState: false });
+  assert.equal(manager.manifest.derpVerifier?.enabled, false);
 });
