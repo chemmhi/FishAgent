@@ -62,6 +62,7 @@ services:
       retries: 20
 
   api:
+    image: ${API_RUNTIME_IMAGE:-xianyu-agent-prod-api:latest}
     build:
       context: .
       dockerfile: apps/api/Dockerfile
@@ -115,6 +116,7 @@ services:
     command: ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24 -nolisten tcp", "node", "dist/index.js"]
 
   worker:
+    image: ${API_RUNTIME_IMAGE:-xianyu-agent-prod-api:latest}
     build:
       context: .
       dockerfile: apps/api/Dockerfile
