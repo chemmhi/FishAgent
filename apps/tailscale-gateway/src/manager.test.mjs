@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { TailscaleInstanceManager } from './manager.mjs';
+import { parseTailscaleStatusJson, TailscaleInstanceManager } from './manager.mjs';
 
 function managerHarness() {
   const manager = Object.create(TailscaleInstanceManager.prototype);
@@ -8,6 +8,9 @@ function managerHarness() {
   manager.locks = new Map();
   manager.instances = new Map([['a', entry]]);
   manager.manifest = { accounts: {} };
+  manager.exitNodeConfirmTimeoutMs = 60;
+  manager.exitNodeConfirmPollMs = 10;
+  manager.logger = { warn: () => {}, log: () => {} };
   manager.ensureDaemonRunning = async () => entry;
   manager.hasDefaultAuthKey = () => false;
   manager.saveManifest = () => {};
@@ -53,4 +56,132 @@ test('CLI failure never exposes Auth Key in command diagnostics', async () => {
     assert.equal(JSON.stringify(error).includes('secret-test-key'), false);
     return true;
   });
+});
+
+test('exit node confirmation polls through brief WiFi-to-mobile handoff before succeeding', async () => {
+  const { manager } = managerHarness();
+  manager.exitNodeConfirmTimeoutMs = 500;
+  manager.exitNodeConfirmPollMs = 10;
+  manager.runTailscaleCli = async () => ({ stdout: '', stderr: '' });
+  let reads = 0;
+  manager.readRawStatus = async () => {
+    reads += 1;
+    // Call 1: initial status before `set`; Calls 2-3: transient offline during handoff; Call 4: confirmed online.
+    if (reads <= 1) {
+      return { backendState: 'Running', activeExitNodeIp: '100.64.0.1', activeExitNodeOnline: true, exitNodes: [] };
+    }
+    if (reads <= 3) {
+      return { backendState: 'Running', activeExitNodeIp: '100.115.48.3', activeExitNodeOnline: false, selfRelay: 'sfo', exitNodes: [{ ip: '100.115.48.3', hostName: 'ace-3', online: true, relay: 'lax' }] };
+    }
+    return { backendState: 'Running', activeExitNodeIp: '100.115.48.3', activeExitNodeOnline: true, selfRelay: 'sfo', exitNodes: [{ ip: '100.115.48.3', hostName: 'ace-3', online: true, relay: 'lax' }] };
+  };
+
+  const result = await manager.ensureConnected('a', { exitNodeIp: '100.115.48.3', exitNodeName: 'ace-3' });
+  assert.equal(reads, 4);
+  assert.equal(result.selectedExitNodeIp, '100.115.48.3');
+  assert.equal(result.activeExitNodeOnline, true);
+  assert.deepEqual(manager.resolveSocksUpstream('a', '100.115.48.3'), { host: '127.0.0.1', port: 1234 });
+});
+
+test('exit node confirmation failure logs relay diagnostics and stays fail-closed until live status recovers', async () => {
+  const { manager } = managerHarness();
+  const warnings = [];
+  manager.logger = { warn: (msg) => warnings.push(String(msg)), log: () => {} };
+  manager.manifest.accounts.a = { accountId: 'a', enabled: true, exitNodeIp: '100.115.48.3', exitNodeName: 'ace-3' };
+  manager.runTailscaleCli = async () => ({ stdout: '', stderr: '' });
+
+  let online = false;
+  manager.readRawStatus = async () => ({
+    backendState: 'Running',
+    selfRelay: 'sfo',
+    activeExitNodeIp: '100.115.48.3',
+    activeExitNodeOnline: online,
+    exitNodes: [{ ip: '100.115.48.3', hostName: 'ace-3', online: true, relay: 'lax', curAddr: undefined }],
+  });
+
+  await assert.rejects(
+    manager.ensureConnected('a', { exitNodeIp: '100.115.48.3', persist: false }),
+    /not confirmed online/i,
+  );
+  assert.equal(manager.resolveSocksUpstream('a', '100.115.48.3'), null);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /selfRelay=sfo/);
+  assert.match(warnings[0], /peerRelay=lax/);
+  assert.match(warnings[0], /activeOnline=false/);
+
+  // Still offline -> getStatus must remain fail-closed.
+  await manager.getStatus('a');
+  assert.equal(manager.resolveSocksUpstream('a', '100.115.48.3'), null);
+
+  // Once live tailscaled status confirms the saved exit node is online again, getStatus self-heals routing.
+  online = true;
+  await manager.getStatus('a');
+  assert.deepEqual(manager.resolveSocksUpstream('a', '100.115.48.3'), { host: '127.0.0.1', port: 1234 });
+});
+
+test('getStatus revokes SOCKS routing fail-closed if live tailscaled loses or changes exit node', async () => {
+  const { manager, entry } = managerHarness();
+  entry.exitNodeIp = '100.115.48.3';
+  manager.manifest.accounts.a = { accountId: 'a', enabled: true, exitNodeIp: '100.115.48.3', exitNodeName: 'ace-3' };
+
+  // Exit node cleared externally -> must revoke immediately.
+  manager.readRawStatus = async () => ({
+    backendState: 'Running',
+    activeExitNodeIp: undefined,
+    activeExitNodeOnline: undefined,
+    exitNodes: [],
+  });
+  await manager.getStatus('a');
+  assert.equal(manager.resolveSocksUpstream('a', '100.115.48.3'), null);
+  assert.equal(manager.resolveSocksUpstream('a'), null);
+
+  // Restore confirmed state, then simulate switch to unexpected exit node -> must revoke.
+  entry.exitNodeIp = '100.115.48.3';
+  manager.readRawStatus = async () => ({
+    backendState: 'Running',
+    activeExitNodeIp: '100.64.0.99',
+    activeExitNodeOnline: true,
+    exitNodes: [],
+  });
+  await manager.getStatus('a');
+  assert.equal(manager.resolveSocksUpstream('a', '100.115.48.3'), null);
+  assert.equal(manager.resolveSocksUpstream('a'), null);
+});
+
+test('empty or whitespace confirm env vars fall back to safe defaults', async (t) => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const stateRoot = mkdtempSync(path.join(os.tmpdir(), 'ts-gw-env-'));
+  const prevTimeout = process.env.TAILSCALE_EXIT_NODE_CONFIRM_TIMEOUT_MS;
+  const prevPoll = process.env.TAILSCALE_EXIT_NODE_CONFIRM_POLL_MS;
+  t.after(() => {
+    if (prevTimeout === undefined) delete process.env.TAILSCALE_EXIT_NODE_CONFIRM_TIMEOUT_MS;
+    else process.env.TAILSCALE_EXIT_NODE_CONFIRM_TIMEOUT_MS = prevTimeout;
+    if (prevPoll === undefined) delete process.env.TAILSCALE_EXIT_NODE_CONFIRM_POLL_MS;
+    else process.env.TAILSCALE_EXIT_NODE_CONFIRM_POLL_MS = prevPoll;
+    rmSync(stateRoot, { recursive: true, force: true });
+  });
+
+  process.env.TAILSCALE_EXIT_NODE_CONFIRM_TIMEOUT_MS = '   ';
+  process.env.TAILSCALE_EXIT_NODE_CONFIRM_POLL_MS = '';
+  const manager = new TailscaleInstanceManager({ stateRoot });
+  assert.equal(manager.exitNodeConfirmTimeoutMs, 12_000);
+  assert.equal(manager.exitNodeConfirmPollMs, 300);
+});
+
+test('parseTailscaleStatusJson includes relay and direct address diagnostics', () => {
+  const parsed = parseTailscaleStatusJson({
+    BackendState: 'Running',
+    Health: ['derp warning'],
+    Self: { HostName: 'fishagent-a', TailscaleIPs: ['100.65.210.68'], Relay: 'sfo' },
+    ExitNodeStatus: { TailscaleIPs: ['100.115.48.3/32'], Online: true },
+    Peer: {
+      p1: { ID: 'id1', HostName: 'ace-3', OS: 'android', TailscaleIPs: ['100.115.48.3'], Online: true, ExitNodeOption: true, ExitNode: true, Relay: 'lax', CurAddr: '' },
+    },
+  });
+  assert.equal(parsed.selfRelay, 'sfo');
+  assert.deepEqual(parsed.health, ['derp warning']);
+  assert.equal(parsed.exitNodes[0].relay, 'lax');
+  assert.equal(parsed.exitNodes[0].curAddr, undefined);
 });

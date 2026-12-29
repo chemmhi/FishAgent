@@ -318,7 +318,10 @@ docker compose -f compose.prod.yml up -d --force-recreate api worker
 FishAgent/
 ├── apps/
 │   ├── web/                 # React 19 + Vite 8 + TypeScript 运营控制台前端
-│   └── api/                 # Node.js 24 TypeScript API、独立 Worker 与数据库迁移
+│   ├── api/                 # Node.js 24 TypeScript API、独立 Worker 与数据库迁移
+│   └── tailscale-gateway/   # 按账号隔离的受管 Tailscale 出口节点与 SOCKS5 网关
+├── deploy/
+│   └── tailscale-derp/      # 可选：自建国内 Tailscale DERP 中继站快捷部署包
 ├── docs/                    # 架构设计、Agent 规范、交付契约与生产运维文档
 ├── compose.prod.yml         # 自托管生产环境 Docker Compose 编排
 ├── docker-compose.yml       # 本地开发基础设施编排（PostgreSQL / Redis / MinIO）
@@ -338,7 +341,7 @@ FishAgent/
 | **AI Agent 与模型治理** | [自动回复 Agent 设计](docs/agent/auto-reply/design.md) · [模型主备切换](docs/model-provider-failover-v2.md) |
 | **Workspace 与商品发布** | [Workspace 能力与权限](docs/agent/workspace/WS-VS-05-platform-takeover.md) · [商品发布确认流程](docs/agent/workspace/WS-VS-02-product-publish-confirmation.md) |
 | **履约交付与账号治理** | [商品自动化约定](docs/automation/product-automation-contract.md) · [自动化交付运维](docs/automation/delivery-cutover-runbook.md) · [邀请码与用户隔离](docs/invite-registration/PLAN.md) |
-| **账号网络代理** | [Tailscale 手机出口节点与自定义代理配置](docs/operations/account-proxy-tailscale-guide.md) |
+| **账号网络代理** | [Tailscale 手机出口节点与自定义代理配置](docs/operations/account-proxy-tailscale-guide.md) · [自建 Tailscale DERP 中继快捷部署](deploy/tailscale-derp/README.md) |
 | **安全、风控与生产运维** | [生产部署指南](docs/operations/production-deployment.md) · [密码登录与授权恢复](docs/operations/password-login-investigation-20261105.md) · [系统用户 ID 池](docs/operations/xianyu-system-users.md) · [记录保留与清理](docs/operations/record-retention.md) |
 | **研发协作规范** | [项目协作与工程规则](AGENTS.md) · [项目经验与回归约束](docs/PROJECT_LESSONS.md) |
 

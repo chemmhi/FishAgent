@@ -52,6 +52,8 @@ export function parseTailscaleStatusJson(raw) {
   const selfIps = Array.isArray(data?.Self?.TailscaleIPs) ? data.Self.TailscaleIPs : [];
   const selfIp = pickIpv4(selfIps);
   const selfHostName = typeof data?.Self?.HostName === 'string' ? data.Self.HostName : undefined;
+  const selfRelay = typeof data?.Self?.Relay === 'string' && data.Self.Relay.trim() ? data.Self.Relay.trim() : undefined;
+  const health = Array.isArray(data?.Health) ? data.Health.filter((item) => typeof item === 'string' && item.trim()) : [];
   const exitStatusIps = Array.isArray(data?.ExitNodeStatus?.TailscaleIPs) ? data.ExitNodeStatus.TailscaleIPs.map(stripCidr).filter(Boolean) : [];
   const activeExitNodeIp = pickIpv4(exitStatusIps);
   const activeExitNodeOnline = typeof data?.ExitNodeStatus?.Online === 'boolean' ? data.ExitNodeStatus.Online : undefined;
@@ -72,6 +74,8 @@ export function parseTailscaleStatusJson(raw) {
       online: Boolean(peer.Online),
       os: typeof peer.OS === 'string' && peer.OS ? peer.OS : 'unknown',
       active: Boolean(peer.ExitNode) || (activeExitNodeIp !== undefined && ips.includes(activeExitNodeIp)),
+      relay: typeof peer.Relay === 'string' && peer.Relay.trim() ? peer.Relay.trim() : undefined,
+      curAddr: typeof peer.CurAddr === 'string' && peer.CurAddr.trim() ? peer.CurAddr.trim() : undefined,
     });
   }
 
@@ -87,6 +91,8 @@ export function parseTailscaleStatusJson(raw) {
     authUrl,
     selfIp,
     selfHostName,
+    selfRelay,
+    health,
     activeExitNodeIp: activeNode?.ip ?? activeExitNodeIp,
     activeExitNodeName: activeNode?.hostName,
     activeExitNodeOnline,
@@ -100,6 +106,20 @@ export class TailscaleInstanceManager {
     this.tailscaleBin = options.tailscaleBin ?? process.env.TAILSCALE_BIN ?? 'tailscale';
     this.tailscaledBin = options.tailscaledBin ?? process.env.TAILSCALED_BIN ?? 'tailscaled';
     this.defaultAuthKey = (options.defaultAuthKey ?? process.env.TAILSCALE_AUTHKEY ?? '').trim() || undefined;
+    const rawEnvConfirmTimeout = typeof process.env.TAILSCALE_EXIT_NODE_CONFIRM_TIMEOUT_MS === 'string'
+      ? process.env.TAILSCALE_EXIT_NODE_CONFIRM_TIMEOUT_MS.trim()
+      : '';
+    const envConfirmTimeoutMs = rawEnvConfirmTimeout ? Number(rawEnvConfirmTimeout) : Number.NaN;
+    this.exitNodeConfirmTimeoutMs = Number.isFinite(options.exitNodeConfirmTimeoutMs) && options.exitNodeConfirmTimeoutMs >= 0
+      ? options.exitNodeConfirmTimeoutMs
+      : (Number.isFinite(envConfirmTimeoutMs) && envConfirmTimeoutMs >= 0 ? envConfirmTimeoutMs : 12_000);
+    const rawEnvConfirmPoll = typeof process.env.TAILSCALE_EXIT_NODE_CONFIRM_POLL_MS === 'string'
+      ? process.env.TAILSCALE_EXIT_NODE_CONFIRM_POLL_MS.trim()
+      : '';
+    const envConfirmPollMs = rawEnvConfirmPoll ? Number(rawEnvConfirmPoll) : Number.NaN;
+    this.exitNodeConfirmPollMs = Number.isFinite(options.exitNodeConfirmPollMs) && options.exitNodeConfirmPollMs > 0
+      ? options.exitNodeConfirmPollMs
+      : (Number.isFinite(envConfirmPollMs) && envConfirmPollMs > 0 ? envConfirmPollMs : 300);
     this.logger = options.logger ?? console;
     this.instances = new Map();
     this.locks = new Map();
@@ -248,6 +268,51 @@ export class TailscaleInstanceManager {
     return parseTailscaleStatusJson(stdout);
   }
 
+  isExitNodeConfirmed(status, requestedExitNodeIp) {
+    return Boolean(
+      status
+      && status.backendState === 'Running'
+      && status.activeExitNodeIp === requestedExitNodeIp
+      && status.activeExitNodeOnline !== false,
+    );
+  }
+
+  async waitForExitNodeConfirmed(entry, requestedExitNodeIp) {
+    const timeoutMs = Number.isFinite(this.exitNodeConfirmTimeoutMs) && this.exitNodeConfirmTimeoutMs >= 0
+      ? this.exitNodeConfirmTimeoutMs
+      : 12_000;
+    const pollMs = Number.isFinite(this.exitNodeConfirmPollMs) && this.exitNodeConfirmPollMs > 0
+      ? this.exitNodeConfirmPollMs
+      : 300;
+    const deadline = Date.now() + timeoutMs;
+    let status = await this.readRawStatus(entry);
+    while (!this.isExitNodeConfirmed(status, requestedExitNodeIp)) {
+      if (status.backendState === 'NeedsLogin' || status.backendState === 'Stopped') {
+        break;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await sleep(Math.min(pollMs, remaining));
+      status = await this.readRawStatus(entry);
+    }
+    return status;
+  }
+
+  reconcileConfirmedExitNode(entry, status) {
+    if (entry.exitNodeIp && (status.backendState !== 'Running' || status.activeExitNodeIp !== entry.exitNodeIp)) {
+      entry.exitNodeIp = undefined;
+    }
+    const saved = this.manifest?.accounts?.[entry.accountId];
+    if (!saved?.enabled || !saved.exitNodeIp) return;
+    if (this.isExitNodeConfirmed(status, saved.exitNodeIp)) {
+      entry.exitNodeIp = saved.exitNodeIp;
+      entry.exitNodeName = status.activeExitNodeName
+        ?? status.exitNodes?.find((n) => n.ip === saved.exitNodeIp)?.hostName
+        ?? saved.exitNodeName
+        ?? entry.exitNodeName;
+    }
+  }
+
   async getStatus(accountId) {
     return this.withAccountLock(accountId, async () => {
       const saved = this.manifest.accounts[accountId];
@@ -265,9 +330,11 @@ export class TailscaleInstanceManager {
         // Saved account exists in manifest; lazily ensure daemon is up so status & exit nodes are live.
         const restored = await this.ensureDaemonRunning(accountId);
         const status = await this.readRawStatus(restored);
+        this.reconcileConfirmedExitNode(restored, status);
         return this.formatPublicStatus(restored, status);
       }
       const status = await this.readRawStatus(existing);
+      this.reconcileConfirmedExitNode(existing, status);
       return this.formatPublicStatus(existing, status);
     });
   }
@@ -280,6 +347,7 @@ export class TailscaleInstanceManager {
       authUrl: status.backendState === 'Running' ? undefined : status.authUrl,
       selfIp: status.selfIp,
       selfHostName: status.selfHostName ?? entry.hostname,
+      selfRelay: status.selfRelay,
       selectedExitNodeIp: status.activeExitNodeIp ?? entry.exitNodeIp,
       selectedExitNodeName: status.activeExitNodeName ?? entry.exitNodeName,
       activeExitNodeOnline: status.activeExitNodeOnline,
@@ -349,8 +417,16 @@ export class TailscaleInstanceManager {
           `--exit-node=${requestedExitNodeIp}`,
           '--exit-node-allow-lan-access=false',
         ], 15_000);
-        status = await this.readRawStatus(entry);
-        if (status.backendState !== 'Running' || status.activeExitNodeIp !== requestedExitNodeIp || status.activeExitNodeOnline === false) {
+        status = await this.waitForExitNodeConfirmed(entry, requestedExitNodeIp);
+        if (!this.isExitNodeConfirmed(status, requestedExitNodeIp)) {
+          const targetPeer = status.exitNodes?.find((n) => n.ip === requestedExitNodeIp);
+          this.logger?.warn?.(
+            `[tailscale-gateway] exit node not confirmed online account=${accountId} requested=${requestedExitNodeIp} `
+            + `backendState=${status.backendState} activeExit=${status.activeExitNodeIp ?? 'none'} `
+            + `activeOnline=${String(status.activeExitNodeOnline)} selfRelay=${status.selfRelay ?? 'none'} `
+            + `peerOnline=${String(targetPeer?.online)} peerRelay=${targetPeer?.relay ?? 'none'} `
+            + `peerCurAddr=${targetPeer?.curAddr ?? 'none'}`,
+          );
           throw new Error('Tailscale exit node selection was not confirmed online');
         }
         entry.exitNodeIp = requestedExitNodeIp;

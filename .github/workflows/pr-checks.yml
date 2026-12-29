@@ -59,6 +59,7 @@ jobs:
         run: |
           npm run test:dev-lifecycle
           npm run test:dev-compose
+          npm run test:tailscale-gateway
           npm run test:docker-dependencies
 
       - name: Build API and Web

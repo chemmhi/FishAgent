@@ -46,3 +46,4 @@ apps/api/browser_data/
 
 # Operator-owned hot configuration; deployments only create missing defaults.
 runtime-config/
+deploy/tailscale-derp/certs/
