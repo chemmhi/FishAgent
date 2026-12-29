@@ -8,6 +8,9 @@
 
 ## 固定部署入口
 
+> [!TIP]
+> 若生产环境账号启用了 **Tailscale 手机出口节点**（尤其是国内 4G/5G 移动流量），由于 Tailscale 官方公共中继位于海外，移动网络打洞失败时延迟可能达到 350~450ms。部署完成后建议按 [`deploy/tailscale-derp/README.md`](../../deploy/tailscale-derp/README.md) 与 [Tailscale 代理运维指南](account-proxy-tailscale-guide.md) 选配自建国内 DERP 中继站。
+
 生产远程验证默认启用：`compose.prod.yml` 将 `XIANYU_VERIFICATION_REMOTE_ENABLED` 与 `XIANYU_VERIFICATION_NATIVE_ENABLED` 默认设为 `true`，前端在线时可接管原生验证码。既有 `.env` 若显式设为 `false` 会优先于默认值；停用时可将两项设为 `false` 后通过统一入口重建。不能只确认代码或示例文件，发布后须核对 API 容器 `loadConfig()` 的实际值、已登录 `GET /api/v1/verification-sessions?active=true` 返回200，以及验证事件WebSocket收到授权快照；不得输出Cookie或候选值。worker通过API owner代理，不单独拥有验证会话。
 
 功能明确关闭时后端可能返回503/VERIFICATION_DISABLED，前端静默隐藏入口；其他503/500仍提供可关闭的错误和显式重试。关闭提示仅隐藏入口，不取消后台会话；新增轮次再次提醒。部署与账号的真实验证码放行是不同的验收项，不得在发布检查中自动提交真实挑战。

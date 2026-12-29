@@ -315,3 +315,4 @@ frontend_mutation_started=0
 
 printf 'production deploy passed: sha=%s upstream=127.0.0.1:%s session=%s frontend=%s backup=%s\n' \
   "$release_sha" "$UPSTREAM_PORT" "$session_status" "$WEB_ROOT" "$frontend_backup"
+printf 'deploy-production: [提示] 若生产账号启用了 Tailscale 手机出口节点（尤其国内 4G/5G 移动流量），建议按 deploy/tailscale-derp/README.md 快捷部署国内自建 DERP 中继，避免切网回退海外中继导致高延迟或断连。\n'

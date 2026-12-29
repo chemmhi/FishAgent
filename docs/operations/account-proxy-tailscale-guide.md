@@ -18,7 +18,8 @@
 ### 2.1 手机端准备（仅需 Tailscale App）
 1. 本切片的手机出口验收目标为 Android；在支持作为出口节点的设备上安装官方 Tailscale App 并登录你的 Tailnet。不要将未验收平台视为已支持。
 2. 在手机 Tailscale App 中开启 **Run as exit node（作为出口节点）**，并在 Tailscale Admin Console 批准该设备的 Exit Node 权限。
-3. 无需安装任何第三方代理 App。
+3. 建议在手机系统电池设置中将 Tailscale 设为 **允许完全后台行为 / 不优化电池**（如 ColorOS、HyperOS、MIUI 等系统默认会在息屏后冻结后台网络连接，导致控制面仍显示在线但实际出口数据面不通）。
+4. 无需安装任何第三方代理 App。
 
 ### 2.2 后台配置（全部在「系统设置 → 网络代理」完成）
 1. 在「账号管理」点击目标账号行的 **「代理」** 按钮跳转至「系统设置 → 网络代理」（账号页仅提供跳转）。
@@ -29,6 +30,22 @@
 4. 在自动拉取的 **「选择出口设备」** 下拉框选中对应手机，点击 **「测试连通性并查看出口 IP」** 核对出口 IP 与手机一致后点击 **「保存代理配置」**。
 
 > 多账号隔离：为每个闲鱼账号分别绑定不同的 Tailscale 出口手机即可；如多个账号绑定了同一出口设备，页面会自动给出共享出口 IP 提示。
+
+### 2.3 国内服务器强烈建议：快捷部署自建 Tailscale DERP 中继站（解决 4G/5G 切网高延迟与失败）
+
+**为什么需要自建 DERP？**
+- `tailscale-gateway` 容器只运行 Tailscale 客户端（`tailscaled`），本身不是中继服务器。
+- Tailscale 官方公共 DERP 节点全部位于海外（如洛杉矶 `lax`、旧金山 `sfo` 等）。手机在 WiFi 下通常能与服务器 UDP 打洞直连，但**切换到 4G/5G 移动网络后**，运营商严格 NAT（CGNAT）常导致直连失败，流量被迫绕道海外 DERP（单次往返可达 350~450ms），从而引发切网超时或 IM 长连接断开。
+
+**快捷部署步骤（完整说明见 [`deploy/tailscale-derp/README.md`](../../deploy/tailscale-derp/README.md)）：**
+1. 在带公网 IP 的国内服务器（可直接复用 FishAgent 服务器）运行初始化脚本：
+   ```bash
+   bash deploy/tailscale-derp/setup-derp.sh
+   ```
+2. 编辑生成的 `deploy/tailscale-derp/.env`，填入已备案域名 `DERP_DOMAIN`（可选填公网 `DERP_IPV4`），并在 `manual` 证书模式下将证书放入 `deploy/tailscale-derp/certs/<DERP_DOMAIN>.crt` 与 `.key`。
+3. 放行云服务器安全组端口：**TCP `8443`**（DERP HTTPS，默认避开 Nginx `443`）和 **UDP `3478`**（STUN）。
+4. 再次运行 `bash deploy/tailscale-derp/setup-derp.sh` 启动中继容器，并将终端输出的 `derpMap` JSON 合并粘贴到 Tailscale Admin Console → **Access Controls (ACL)** 中保存。
+5. 正式长期使用时，建议按 `deploy/tailscale-derp/README.md` 开启 `DERP_VERIFY_CLIENTS=true` 防止被公网陌生节点占用带宽。
 
 ## 3. 备选方式：自定义 SOCKS5 / HTTP(S) 代理（常开电脑 / 既有代理服务）
 
@@ -50,6 +67,8 @@
 | `TAILSCALE_GATEWAY_PROXY_HOST` | `tailscale-gateway`（Compose）/ `127.0.0.1`（本地开发） | 托管网关 SOCKS5 多路路由主机 |
 | `TAILSCALE_GATEWAY_SOCKS_PORT` | `18091` | 托管网关 SOCKS5 多路路由端口 |
 | `TAILSCALE_GATEWAY_TOKEN` | Compose 默认内网令牌（生产请在 `.env` 配置随机强密钥） | 控制面与 RFC 1929 SOCKS5 鉴权令牌 |
+| `TAILSCALE_EXIT_NODE_CONFIRM_TIMEOUT_MS` | `12000` | 执行 `tailscale set --exit-node` 后等待出口节点在线确认的最长毫秒数（容忍 WiFi/5G 切网重连） |
+| `TAILSCALE_EXIT_NODE_CONFIRM_POLL_MS` | `300` | 等待出口节点在线确认的轮询间隔毫秒数 |
 | `ACCOUNT_PROXY_ALLOWED_CIDRS` | 空 | 可设为 `100.64.0.0/10` 收窄自定义代理网段 |
 | `ACCOUNT_PROXY_ALLOWED_HOSTS` | 空 | 可选自定义代理主机名白名单 |
 | `ACCOUNT_PROXY_ALLOW_LOOPBACK` | `false` | 仅本地测试时开启，生产保持 `false` |
@@ -60,7 +79,9 @@
 
 运行 `npm run test:account-proxy`，依次执行网关测试、账号代理传输/API 测试、PostgreSQL 持久化测试和 Chrome CDP 页面测试。需要本机 Chrome、Node/npm 以及可访问的测试 PostgreSQL；浏览器测试创建独立数据库、应用全部迁移并在退出时清理，不使用真实闲鱼凭证。
 
-网关仅在确认目标出口处于运行状态后接纳新连接；SOCKS 身份同时绑定账号 ID 与数据库指定的出口 IP。配置切换、连接测试或恢复期间，若实际出口与请求指定出口不一致，新连接直接失败，不转发至其他出口。CLI 失败响应不包含命令参数，避免 Auth Key 泄露。重启后不能仅凭 manifest 中记录的出口意图开放流量。
+网关仅在确认目标出口处于运行状态后接纳新连接；SOCKS 身份同时绑定账号 ID 与数据库指定的出口 IP。配置切换、连接测试或恢复期间，若实际出口与请求指定出口不一致，新连接直接失败，不转发至其他出口。`tailscale set --exit-node` 后会按 `TAILSCALE_EXIT_NODE_CONFIRM_TIMEOUT_MS` / `TAILSCALE_EXIT_NODE_CONFIRM_POLL_MS` 短时轮询等待切网收敛；若超时仍未确认在线，将记录 `selfRelay` / `peerRelay` / `peerCurAddr` / `activeOnline` 诊断日志并保持 fail-closed，待实时 `tailscale status --json` 确认已启用出口恢复在线后自动恢复转发。CLI 失败响应不包含命令参数，避免 Auth Key 泄露。重启后不能仅凭 manifest 中记录的出口意图开放流量。
+
+排查移动流量切网慢或报错时，可在服务器只读执行 `tailscale --socket=<sock> ping -c 3 <手机IP>`：若输出 `direct connection not established` 且 `via DERP(lax/sfo)` 延迟在 350ms 以上，说明移动网络下被迫走海外官方中继，请按第 2.3 节部署国内自建 DERP。
 
 页面截图与本轮验证边界见 [交付核验记录](../evidence/account-proxy-20261216/README.md)。独立测试中的合成出口 IP 不能作为手机或生产出口验证证据。
 
