@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync,
 import { isIPv4 } from 'node:net';
 import path from 'node:path';
 import tls from 'node:tls';
+import { crc32 } from 'node:zlib';
 
 const DEFAULT_PUBLIC_IP_URLS = [
   'https://api.ipify.org',
@@ -131,6 +132,8 @@ export async function probeTlsEndpoint({
 }
 
 const STUN_MAGIC_COOKIE = 0x2112a442;
+const STUN_FINGERPRINT_XOR = 0x5354554e;
+const STUN_SOFTWARE_TAILNODE = Buffer.from('tailnode', 'ascii');
 
 export async function probeStunEndpoint({
   host,
@@ -139,11 +142,21 @@ export async function probeStunEndpoint({
 }) {
   const startedAt = Date.now();
   const txId = randomBytes(12);
-  const request = Buffer.alloc(20);
+  // Tailscale derper's net/stun.ParseBindingRequest requires both
+  // SOFTWARE="tailnode" (0x8022) and FINGERPRINT (0x8028, CRC32 ^ 0x5354554e).
+  const request = Buffer.alloc(20 + 4 + STUN_SOFTWARE_TAILNODE.length + 8);
   request.writeUInt16BE(0x0001, 0); // Binding Request
-  request.writeUInt16BE(0x0000, 2); // Message Length = 0
+  request.writeUInt16BE(4 + STUN_SOFTWARE_TAILNODE.length + 8, 2); // Message Length incl. FINGERPRINT
   request.writeUInt32BE(STUN_MAGIC_COOKIE, 4);
   txId.copy(request, 8);
+  request.writeUInt16BE(0x8022, 20); // SOFTWARE
+  request.writeUInt16BE(STUN_SOFTWARE_TAILNODE.length, 22);
+  STUN_SOFTWARE_TAILNODE.copy(request, 24);
+  const fpOffset = 24 + STUN_SOFTWARE_TAILNODE.length;
+  const fingerprint = (crc32(request.subarray(0, fpOffset)) ^ STUN_FINGERPRINT_XOR) >>> 0;
+  request.writeUInt16BE(0x8028, fpOffset); // FINGERPRINT
+  request.writeUInt16BE(4, fpOffset + 2);
+  request.writeUInt32BE(fingerprint, fpOffset + 4);
 
   return new Promise((resolve) => {
     let settled = false;
