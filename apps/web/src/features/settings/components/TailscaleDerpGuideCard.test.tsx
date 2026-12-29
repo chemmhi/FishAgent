@@ -135,6 +135,7 @@ describe('TailscaleDerpGuideCard', () => {
     expect(html).toContain(certName);
     expect(html).toContain('请先在上方连接任一 Tailscale 账号节点');
     expect(html).toContain('本机中继已正常监听');
+    expect(html).toContain('https://console.tailscale.com/admin/acls/file');
   });
 
   it('supports external DERP server mode with optional CertName', () => {

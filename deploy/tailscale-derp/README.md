@@ -43,7 +43,7 @@ bash deploy/tailscale-derp/setup-derp.sh
 
 ## 3. 在 Tailscale 控制台启用自建中继
 
-1. 登录 [Tailscale Admin Console → Access Controls](https://login.tailscale.com/admin/acls)。
+1. 登录 [Tailscale Admin Console → Access Controls](https://console.tailscale.com/admin/acls/file)。
 2. 将脚本输出的 `"derpMap": { ... }` 字段合并到 ACL JSON 中并保存（默认 `OmitDefaultRegions: false`，会保留官方节点作为灾备，且客户端会自动优先选择延迟最低的国内自建 DERP）。
 3. 稍等约 10~30 秒，所有在线节点（包括服务器 `tailscale-gateway` 和手机 Tailscale App）会自动下发新 `derpMap`，无需重启手机。
 

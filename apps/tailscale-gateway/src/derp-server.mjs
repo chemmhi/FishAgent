@@ -1,5 +1,6 @@
-import { X509Certificate, createHash } from 'node:crypto';
+import { X509Certificate, createHash, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import dgram from 'node:dgram';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isIPv4 } from 'node:net';
 import path from 'node:path';
@@ -129,6 +130,71 @@ export async function probeTlsEndpoint({
   });
 }
 
+const STUN_MAGIC_COOKIE = 0x2112a442;
+
+export async function probeStunEndpoint({
+  host,
+  port,
+  timeoutMs = 3_000,
+}) {
+  const startedAt = Date.now();
+  const txId = randomBytes(12);
+  const request = Buffer.alloc(20);
+  request.writeUInt16BE(0x0001, 0); // Binding Request
+  request.writeUInt16BE(0x0000, 2); // Message Length = 0
+  request.writeUInt32BE(STUN_MAGIC_COOKIE, 4);
+  txId.copy(request, 8);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const socket = dgram.createSocket('udp4');
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { socket.close(); } catch { /* ignore */ }
+      resolve({
+        ...result,
+        latencyMs: Math.max(1, Date.now() - startedAt),
+      });
+    };
+
+    const timer = setTimeout(() => {
+      finish({
+        reachable: false,
+        errorMessage: 'STUN UDP timed out',
+      });
+    }, timeoutMs);
+
+    socket.on('message', (msg) => {
+      if (
+        msg.length >= 20
+        && msg.readUInt16BE(0) === 0x0101
+        && msg.readUInt32BE(4) === STUN_MAGIC_COOKIE
+        && msg.subarray(8, 20).equals(txId)
+      ) {
+        finish({ reachable: true });
+      }
+    });
+
+    socket.once('error', (error) => {
+      finish({
+        reachable: false,
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+    });
+
+    socket.send(request, port, host, (error) => {
+      if (error) {
+        finish({
+          reachable: false,
+          errorMessage: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
+  });
+}
+
 export class BuiltInDerpServerManager {
   constructor(options = {}) {
     this.stateRoot = options.stateRoot ?? process.env.TAILSCALE_STATE_ROOT ?? '/var/lib/tailscale-gateway';
@@ -151,6 +217,7 @@ export class BuiltInDerpServerManager {
       : 150;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.probeTlsImpl = options.probeTlsImpl ?? probeTlsEndpoint;
+    this.probeStunImpl = options.probeStunImpl ?? probeStunEndpoint;
     this.spawnImpl = options.spawnImpl ?? spawn;
     this.nowImpl = options.nowImpl ?? (() => Date.now());
     this.logger = options.logger ?? console;
@@ -469,13 +536,32 @@ export class BuiltInDerpServerManager {
       });
 
       if (publicProbe.reachable && publicProbe.certMatched) {
+        const stunProbe = await this.probeStunImpl({
+          host: this.activePublicIp,
+          port: this.stunPort,
+          timeoutMs: 3_000,
+        });
+        if (stunProbe.reachable) {
+          return {
+            status: 'reachable',
+            localListening: true,
+            publicReachable: true,
+            certMatched: true,
+            stunReachable: true,
+            latencyMs: publicProbe.latencyMs,
+            stunLatencyMs: stunProbe.latencyMs,
+            message: `公网端口 TCP ${this.derpPort}（${publicProbe.latencyMs} ms）与 UDP ${this.stunPort} STUN（${stunProbe.latencyMs} ms）均已放行，且证书指纹一致。`,
+          };
+        }
         return {
-          status: 'reachable',
+          status: 'inconclusive',
           localListening: true,
           publicReachable: true,
           certMatched: true,
+          stunReachable: false,
           latencyMs: publicProbe.latencyMs,
-          message: `公网端口 TCP ${this.derpPort} 已放行且证书指纹一致（${publicProbe.latencyMs} ms）。`,
+          stunLatencyMs: stunProbe.latencyMs,
+          message: `公网端口 TCP ${this.derpPort} 已放行且证书指纹一致（${publicProbe.latencyMs} ms），但 UDP ${this.stunPort}（STUN）探测超时——4G/5G 中继已可正常使用；如需优化直连打洞，请确认安全组已放行 UDP ${this.stunPort}。`,
         };
       }
 

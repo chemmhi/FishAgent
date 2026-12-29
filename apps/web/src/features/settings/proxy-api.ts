@@ -333,8 +333,10 @@ export function createMockAccountProxyApi(): AccountProxyApi {
         localListening: true,
         publicReachable: true,
         certMatched: true,
+        stunReachable: true,
         latencyMs: 18,
-        message: '公网端口 TCP 8443 已放行且证书指纹一致（18 ms）。',
+        stunLatencyMs: 6,
+        message: '公网端口 TCP 8443（18 ms）与 UDP 3478 STUN（6 ms）均已放行，且证书指纹一致。',
       };
     },
   };
