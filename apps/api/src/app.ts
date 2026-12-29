@@ -205,7 +205,7 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
     testIpUrls: config.accountProxyTestIpUrls,
     testXianyuUrl: config.accountProxyTestXianyuUrl,
     audit: async (input) => {
-      const target = input.accountId ?? 'derp-verifier';
+      const target = input.targetRef ?? input.accountId ?? 'derp-verifier';
       await store.recordAudit({
         id: createId(),
         actorType: 'admin',
@@ -1107,6 +1107,40 @@ async function dispatch(runtime: AppRuntime, ctx: RequestContext, response: Serv
       requestId: ctx.requestId,
       traceId: ctx.traceId,
     });
+    return { statusCode: 200, body: success(ctx, result).body };
+  }
+
+  if (ctx.path === '/api/v1/settings/tailscale-derp/server' && ctx.method === 'GET') {
+    if (authContext.admin.role !== 'admin') throw new ServiceError(403, 'FORBIDDEN', '仅平台管理员可管理内置 DERP 中继服务');
+    const status = await runtime.accountProxy.getDerpServerStatus();
+    return { statusCode: 200, body: success(ctx, status).body };
+  }
+  if (ctx.path === '/api/v1/settings/tailscale-derp/server/start' && ctx.method === 'POST') {
+    if (authContext.admin.role !== 'admin') throw new ServiceError(403, 'FORBIDDEN', '仅平台管理员可管理内置 DERP 中继服务');
+    await auth.validateCsrf(authContext, ctx.headers, ctx.cookies);
+    const body = ctx.body as Record<string, unknown>;
+    const status = await runtime.accountProxy.startDerpServer({
+      adminId: authContext.admin.id,
+      publicIp: typeof body.publicIp === 'string' ? body.publicIp : '',
+      requestId: ctx.requestId,
+      traceId: ctx.traceId,
+    });
+    return { statusCode: 200, body: success(ctx, status).body };
+  }
+  if (ctx.path === '/api/v1/settings/tailscale-derp/server/stop' && ctx.method === 'POST') {
+    if (authContext.admin.role !== 'admin') throw new ServiceError(403, 'FORBIDDEN', '仅平台管理员可管理内置 DERP 中继服务');
+    await auth.validateCsrf(authContext, ctx.headers, ctx.cookies);
+    const status = await runtime.accountProxy.stopDerpServer({
+      adminId: authContext.admin.id,
+      requestId: ctx.requestId,
+      traceId: ctx.traceId,
+    });
+    return { statusCode: 200, body: success(ctx, status).body };
+  }
+  if (ctx.path === '/api/v1/settings/tailscale-derp/server/probe' && ctx.method === 'POST') {
+    if (authContext.admin.role !== 'admin') throw new ServiceError(403, 'FORBIDDEN', '仅平台管理员可管理内置 DERP 中继服务');
+    await auth.validateCsrf(authContext, ctx.headers, ctx.cookies);
+    const result = await runtime.accountProxy.probeDerpServer();
     return { statusCode: 200, body: success(ctx, result).body };
   }
 

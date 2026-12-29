@@ -189,6 +189,11 @@ export class TailscaleInstanceManager {
     return candidates.find((entry) => isAlive(entry));
   }
 
+  isActiveVerifierReady() {
+    const target = this.selectActiveVerifierTarget();
+    return Boolean(target && target.backendState === 'Running');
+  }
+
   refreshActiveVerifierSymlink(preferredEntry) {
     if (!this.socketsRoot) return;
     const linkPath = this.activeVerifierSocketPath();
@@ -385,10 +390,16 @@ export class TailscaleInstanceManager {
         const restored = await this.ensureDaemonRunning(accountId);
         const status = await this.readRawStatus(restored);
         this.reconcileConfirmedExitNode(restored, status);
+        if (status.backendState === 'Running') {
+          this.refreshActiveVerifierSymlink(restored);
+        }
         return this.formatPublicStatus(restored, status);
       }
       const status = await this.readRawStatus(existing);
       this.reconcileConfirmedExitNode(existing, status);
+      if (status.backendState === 'Running') {
+        this.refreshActiveVerifierSymlink(existing);
+      }
       return this.formatPublicStatus(existing, status);
     });
   }
@@ -491,6 +502,10 @@ export class TailscaleInstanceManager {
         entry.exitNodeIp = undefined;
         entry.exitNodeName = undefined;
         status = await this.readRawStatus(entry);
+      }
+
+      if (status.backendState === 'Running') {
+        this.refreshActiveVerifierSymlink(entry);
       }
 
       if (options.persist !== false) {
@@ -657,6 +672,10 @@ export class TailscaleInstanceManager {
             await sleep(250);
           }
         }
+      }
+
+      if (status.backendState === 'Running') {
+        this.refreshActiveVerifierSymlink(entry);
       }
 
       if (options.persist !== false) {

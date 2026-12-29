@@ -25,6 +25,8 @@ import {
 } from './account-proxy-transport.js';
 import type { ChromiumProxyLaunchConfig } from './account-proxy-bridge.js';
 import type {
+  TailscaleDerpServerProbeResult,
+  TailscaleDerpServerStatus,
   TailscaleDerpVerifierStatus,
   TailscaleGatewayClient,
   TailscaleGatewayInstanceStatus,
@@ -53,7 +55,7 @@ export interface AccountProxyServiceOptions {
   baseFetch?: typeof fetch;
   onProxyChanged?: (input: { adminId: string; accountId: string; configVersion: number }) => Promise<void> | void;
   onRemoteInvalidate?: (accountId: string) => void;
-  audit?: (input: { adminId: string; action: string; accountId?: string; payload?: unknown; requestId?: string; traceId?: string }) => Promise<void> | void;
+  audit?: (input: { adminId: string; action: string; accountId?: string; targetRef?: string; payload?: unknown; requestId?: string; traceId?: string }) => Promise<void> | void;
 }
 
 export class AccountProxyService {
@@ -227,11 +229,85 @@ export class AccountProxyService {
     await this.audit?.({
       adminId: input.adminId,
       action: 'system.tailscale.derp_verifier.disconnected',
+      targetRef: 'derp-verifier',
       requestId: input.requestId,
       traceId: input.traceId,
       payload: { purgeState: Boolean(input.purgeState) },
     });
     return { stopped: true };
+  }
+
+  async getDerpServerStatus(): Promise<TailscaleDerpServerStatus> {
+    if (!this.tailscaleGateway?.configured || !this.tailscaleGateway.getDerpServerStatus) {
+      return {
+        gatewayConfigured: false,
+        gatewayReachable: false,
+        running: false,
+        enabled: false,
+        derpPort: 8443,
+        stunPort: 3478,
+        verifierReady: false,
+        errorMessage: '服务端未启用 tailscale-gateway 托管服务',
+      };
+    }
+    return this.tailscaleGateway.getDerpServerStatus();
+  }
+
+  async startDerpServer(input: {
+    adminId: string;
+    publicIp: string;
+    requestId?: string;
+    traceId?: string;
+  }): Promise<TailscaleDerpServerStatus> {
+    if (!this.tailscaleGateway?.configured || !this.tailscaleGateway.startDerpServer) {
+      throw new AccountProxyError('ACCOUNT_PROXY_UNREACHABLE', '服务端未启用 tailscale-gateway 托管服务，请通过 Compose 启动 tailscale-gateway');
+    }
+    const publicIp = input.publicIp.trim();
+    if (!publicIp) {
+      throw new AccountProxyError('ACCOUNT_PROXY_CONFIG_INVALID', '请填写服务器公网 IPv4 地址', { statusCode: 400 });
+    }
+    const status = await this.tailscaleGateway.startDerpServer({ publicIp });
+    await this.audit?.({
+      adminId: input.adminId,
+      action: 'system.tailscale.derp_server.started',
+      targetRef: 'derp-server',
+      requestId: input.requestId,
+      traceId: input.traceId,
+      payload: {
+        publicIp: status.publicIp,
+        derpPort: status.derpPort,
+        stunPort: status.stunPort,
+        running: status.running,
+      },
+    });
+    return status;
+  }
+
+  async stopDerpServer(input: {
+    adminId: string;
+    requestId?: string;
+    traceId?: string;
+  }): Promise<TailscaleDerpServerStatus> {
+    if (!this.tailscaleGateway?.configured || !this.tailscaleGateway.stopDerpServer) {
+      throw new AccountProxyError('ACCOUNT_PROXY_UNREACHABLE', '服务端未启用 tailscale-gateway 托管服务，请通过 Compose 启动 tailscale-gateway');
+    }
+    const status = await this.tailscaleGateway.stopDerpServer();
+    await this.audit?.({
+      adminId: input.adminId,
+      action: 'system.tailscale.derp_server.stopped',
+      targetRef: 'derp-server',
+      requestId: input.requestId,
+      traceId: input.traceId,
+      payload: { running: status.running },
+    });
+    return status;
+  }
+
+  async probeDerpServer(): Promise<TailscaleDerpServerProbeResult> {
+    if (!this.tailscaleGateway?.configured || !this.tailscaleGateway.probeDerpServer) {
+      throw new AccountProxyError('ACCOUNT_PROXY_UNREACHABLE', '服务端未启用 tailscale-gateway 托管服务，请通过 Compose 启动 tailscale-gateway');
+    }
+    return this.tailscaleGateway.probeDerpServer();
   }
 
   async cleanupDeletedAccount(accountId: string): Promise<void> {

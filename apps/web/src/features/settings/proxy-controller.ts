@@ -6,6 +6,8 @@ import type {
   AccountProxyTestInput,
   AccountProxyTestResultVM,
   TailscaleConnectInput,
+  TailscaleDerpServerProbeResultVM,
+  TailscaleDerpServerStatusVM,
   TailscaleDerpVerifierStatusVM,
   TailscaleGatewayStatusVM,
 } from './types';
@@ -28,11 +30,20 @@ export interface TailscaleDerpVerifierState {
   error: string | null;
 }
 
+export interface TailscaleDerpServerState {
+  phase: 'idle' | 'loading' | 'submitting' | 'ready' | 'error';
+  status: TailscaleDerpServerStatusVM | null;
+  probing: boolean;
+  probeResult: TailscaleDerpServerProbeResultVM | null;
+  error: string | null;
+}
+
 export interface AccountProxySettingsController {
   state: AccountProxySettingsState;
   testState: AccountProxyTestState;
   tailscaleState: TailscaleControlState;
   derpVerifierState: TailscaleDerpVerifierState;
+  derpServerState?: TailscaleDerpServerState;
   reload(): Promise<void>;
   save(input: Omit<AccountProxySaveInput, 'accountId'>): Promise<void>;
   test(input?: Omit<AccountProxyTestInput, 'accountId'>): Promise<AccountProxyTestResultVM | null>;
@@ -43,6 +54,10 @@ export interface AccountProxySettingsController {
   refreshDerpVerifierStatus(): Promise<TailscaleDerpVerifierStatusVM | null>;
   connectDerpVerifier(authKey?: string): Promise<TailscaleDerpVerifierStatusVM | null>;
   disconnectDerpVerifier(purgeState?: boolean): Promise<void>;
+  refreshDerpServerStatus?(): Promise<TailscaleDerpServerStatusVM | null>;
+  startDerpServer?(publicIp: string): Promise<TailscaleDerpServerStatusVM | null>;
+  stopDerpServer?(): Promise<TailscaleDerpServerStatusVM | null>;
+  probeDerpServer?(): Promise<TailscaleDerpServerProbeResultVM | null>;
 }
 
 export function useAccountProxySettingsController(
@@ -67,6 +82,13 @@ export function useAccountProxySettingsController(
   const [derpVerifierState, setDerpVerifierState] = useState<TailscaleDerpVerifierState>({
     phase: 'idle',
     status: null,
+    error: null,
+  });
+  const [derpServerState, setDerpServerState] = useState<TailscaleDerpServerState>({
+    phase: 'idle',
+    status: null,
+    probing: false,
+    probeResult: null,
     error: null,
   });
   const requestSeqRef = useRef(0);
@@ -237,11 +259,84 @@ export function useAccountProxySettingsController(
     }
   }, [api]);
 
+  const refreshDerpServerStatus = useCallback(async () => {
+    if (!api.getDerpServerStatus) return null;
+    setDerpServerState((prev) => ({ ...prev, phase: prev.status ? prev.phase : 'loading', error: null }));
+    try {
+      const status = await api.getDerpServerStatus();
+      setDerpServerState((prev) => ({
+        ...prev,
+        phase: 'ready',
+        status,
+        error: status.errorMessage ?? status.lastError ?? null,
+      }));
+      return status;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '查询内置 DERP 中继状态失败';
+      setDerpServerState((prev) => ({ ...prev, phase: 'error', error: message }));
+      return null;
+    }
+  }, [api]);
+
+  const startDerpServer = useCallback(async (publicIp: string) => {
+    if (!api.startDerpServer) return null;
+    setDerpServerState((prev) => ({ ...prev, phase: 'submitting', probeResult: null, error: null }));
+    try {
+      const status = await api.startDerpServer(publicIp);
+      setDerpServerState((prev) => ({
+        ...prev,
+        phase: 'ready',
+        status,
+        error: status.errorMessage ?? status.lastError ?? null,
+      }));
+      return status;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '启动内置 DERP 中继失败，请检查公网 IP 后重试';
+      setDerpServerState((prev) => ({ ...prev, phase: 'error', error: message }));
+      return null;
+    }
+  }, [api]);
+
+  const stopDerpServer = useCallback(async () => {
+    if (!api.stopDerpServer) return null;
+    setDerpServerState((prev) => ({ ...prev, phase: 'submitting', probeResult: null, error: null }));
+    try {
+      const status = await api.stopDerpServer();
+      setDerpServerState((prev) => ({
+        ...prev,
+        phase: 'ready',
+        status,
+        probeResult: null,
+        error: status.errorMessage ?? null,
+      }));
+      return status;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '停止内置 DERP 中继失败';
+      setDerpServerState((prev) => ({ ...prev, phase: 'error', error: message }));
+      return null;
+    }
+  }, [api]);
+
+  const probeDerpServer = useCallback(async () => {
+    if (!api.probeDerpServer) return null;
+    setDerpServerState((prev) => ({ ...prev, probing: true, error: null }));
+    try {
+      const probeResult = await api.probeDerpServer();
+      setDerpServerState((prev) => ({ ...prev, probing: false, probeResult }));
+      return probeResult;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '检测公网端口失败';
+      setDerpServerState((prev) => ({ ...prev, probing: false, error: message }));
+      return null;
+    }
+  }, [api]);
+
   return {
     state,
     testState,
     tailscaleState,
     derpVerifierState,
+    derpServerState,
     reload,
     save,
     test,
@@ -252,5 +347,9 @@ export function useAccountProxySettingsController(
     refreshDerpVerifierStatus,
     connectDerpVerifier,
     disconnectDerpVerifier,
+    refreshDerpServerStatus,
+    startDerpServer,
+    stopDerpServer,
+    probeDerpServer,
   };
 }

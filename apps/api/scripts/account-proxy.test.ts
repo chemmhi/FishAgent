@@ -714,6 +714,46 @@ test('DERP verifier endpoints require platform admin role (403 for invited user,
       hasServerAuthKey: false,
     }),
     stopDerpVerifier: async () => undefined,
+    getDerpServerStatus: async () => ({
+      gatewayConfigured: true,
+      gatewayReachable: true,
+      running: false,
+      enabled: false,
+      detectedPublicIp: '124.222.234.35',
+      derpPort: 8443,
+      stunPort: 3478,
+      verifierReady: true,
+    }),
+    startDerpServer: async ({ publicIp }) => ({
+      gatewayConfigured: true,
+      gatewayReachable: true,
+      running: true,
+      enabled: true,
+      publicIp,
+      derpPort: 8443,
+      stunPort: 3478,
+      certName: `sha256-raw:${'a'.repeat(64)}`,
+      certExpiresAt: '2027-12-29T00:00:00.000Z',
+      verifierReady: true,
+    }),
+    stopDerpServer: async () => ({
+      gatewayConfigured: true,
+      gatewayReachable: true,
+      running: false,
+      enabled: false,
+      publicIp: '124.222.234.35',
+      derpPort: 8443,
+      stunPort: 3478,
+      verifierReady: true,
+    }),
+    probeDerpServer: async () => ({
+      status: 'reachable',
+      localListening: true,
+      publicReachable: true,
+      certMatched: true,
+      latencyMs: 12,
+      message: '公网端口 TCP 8443 已放行且证书指纹一致（12 ms）。',
+    }),
   };
 
   const config = loadConfig({
@@ -786,6 +826,66 @@ test('DERP verifier endpoints require platform admin role (403 for invited user,
       body: JSON.stringify({ purgeState: false }),
     });
     assert.equal(adminDisconnect.status, 200);
+
+    // Non-admin user must get 403 on all 4 built-in DERP server endpoints
+    assert.equal((await fetch(`${baseUrl}/api/v1/settings/tailscale-derp/server`, { headers: { cookie: userCookies } })).status, 403);
+    assert.equal((await fetch(`${baseUrl}/api/v1/settings/tailscale-derp/server/start`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: userCookies, 'x-csrf-token': userCsrf },
+      body: JSON.stringify({ publicIp: '124.222.234.35' }),
+    })).status, 403);
+    assert.equal((await fetch(`${baseUrl}/api/v1/settings/tailscale-derp/server/stop`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: userCookies, 'x-csrf-token': userCsrf },
+      body: '{}',
+    })).status, 403);
+    assert.equal((await fetch(`${baseUrl}/api/v1/settings/tailscale-derp/server/probe`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: userCookies, 'x-csrf-token': userCsrf },
+      body: '{}',
+    })).status, 403);
+
+    // Missing CSRF token on admin POST must be rejected
+    assert.equal((await fetch(`${baseUrl}/api/v1/settings/tailscale-derp/server/start`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookies },
+      body: JSON.stringify({ publicIp: '124.222.234.35' }),
+    })).status, 403);
+
+    // Empty publicIp returns 400
+    assert.equal((await fetch(`${baseUrl}/api/v1/settings/tailscale-derp/server/start`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookies, 'x-csrf-token': adminCsrf },
+      body: JSON.stringify({ publicIp: '  ' }),
+    })).status, 400);
+
+    // Platform admin gets 200 on all 4 built-in DERP server endpoints
+    assert.equal((await fetch(`${baseUrl}/api/v1/settings/tailscale-derp/server`, { headers: { cookie: adminCookies } })).status, 200);
+    const startRes = await fetch(`${baseUrl}/api/v1/settings/tailscale-derp/server/start`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookies, 'x-csrf-token': adminCsrf },
+      body: JSON.stringify({ publicIp: '124.222.234.35' }),
+    });
+    assert.equal(startRes.status, 200);
+    const startBody = await startRes.json() as { data: { running: boolean; certName: string } };
+    assert.equal(startBody.data.running, true);
+    assert.match(startBody.data.certName, /^sha256-raw:[0-9a-f]{64}$/);
+
+    const probeRes = await fetch(`${baseUrl}/api/v1/settings/tailscale-derp/server/probe`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookies, 'x-csrf-token': adminCsrf },
+      body: '{}',
+    });
+    assert.equal(probeRes.status, 200);
+    assert.equal(((await probeRes.json()) as { data: { status: string } }).data.status, 'reachable');
+
+    const stopRes = await fetch(`${baseUrl}/api/v1/settings/tailscale-derp/server/stop`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookies, 'x-csrf-token': adminCsrf },
+      body: '{}',
+    });
+    assert.equal(stopRes.status, 200);
+    assert.equal(((await stopRes.json()) as { data: { running: boolean } }).data.running, false);
   } finally {
     await runtime.close();
   }
