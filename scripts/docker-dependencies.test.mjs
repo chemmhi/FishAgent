@@ -49,3 +49,21 @@ test('build and runtime install API dependencies from the same root lockfile', (
   assert.match(dockerfile, /COPY --from=build \/app\/apps\/api\/dist \.\/dist/);
   assert.match(dockerfile, /WORKDIR \/app\/apps\/api/);
 });
+
+test('compose.prod.yml shares one built runtime image between api and worker and deploy builds serially', async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'xianyu-prod-serial-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const envFile = path.join(directory, '.env');
+  await writeFile(envFile, 'POSTGRES_PASSWORD=fixture-only\nOBJECT_STORAGE_ACCESS_KEY=fixture-only\nOBJECT_STORAGE_SECRET_KEY=fixture-only\n');
+  const config = JSON.parse(execFileSync('docker', [
+    'compose', '--env-file', envFile, '-f', path.join(root, 'compose.prod.yml'),
+    'config', '--no-env-resolution', '--format', 'json',
+  ], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+  assert.equal(config.services.api.image, 'xianyu-agent-prod-api:latest');
+  assert.equal(config.services.worker.image, 'xianyu-agent-prod-api:latest');
+
+  const deployScript = await readFile(path.join(root, 'scripts/deploy-production.sh'), 'utf8');
+  assert.match(deployScript, /docker compose --progress plain -f "\$COMPOSE_FILE" build tailscale-gateway/);
+  assert.match(deployScript, /docker compose --progress plain -f "\$COMPOSE_FILE" build api(?:\s|$)/);
+  assert.doesNotMatch(deployScript, /build tailscale-gateway api worker/);
+});

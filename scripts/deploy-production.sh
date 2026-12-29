@@ -190,8 +190,10 @@ fi
 docker compose -f "$COMPOSE_FILE" up "${infra_up_args[@]}" \
   postgres redis object-storage
 wait_for_postgres
-deploy_prepare_command '构建网关和业务镜像' "$IMAGE_BUILD_TIMEOUT_SECONDS" "$IMAGE_PREPARE_ATTEMPTS" \
-  docker compose --progress plain -f "$COMPOSE_FILE" build tailscale-gateway api worker
+deploy_prepare_command '构建 tailscale-gateway 镜像' "$IMAGE_BUILD_TIMEOUT_SECONDS" "$IMAGE_PREPARE_ATTEMPTS" \
+  docker compose --progress plain -f "$COMPOSE_FILE" build tailscale-gateway
+deploy_prepare_command '构建业务镜像（API/Worker 共享）' "$IMAGE_BUILD_TIMEOUT_SECONDS" "$IMAGE_PREPARE_ATTEMPTS" \
+  docker compose --progress plain -f "$COMPOSE_FILE" build api
 docker compose -f "$COMPOSE_FILE" up -d tailscale-gateway
 docker compose -f "$COMPOSE_FILE" run --rm --no-deps api node scripts/check-system-users.mjs
 docker compose -f "$COMPOSE_FILE" run --rm --no-deps api test -f scripts/verify-delivery-cutover.mjs \
