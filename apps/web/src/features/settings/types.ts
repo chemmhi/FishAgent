@@ -247,6 +247,7 @@ export interface TailscaleDerpVerifierStatusVM {
   selfHostName?: string;
   selfRelay?: string;
   socketPath: string;
+  sharedFromAccount?: boolean;
   hasServerAuthKey: boolean;
   errorMessage?: string;
 }

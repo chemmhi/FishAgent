@@ -20,7 +20,7 @@
     "deps:ci": "npm run dev:stop && npm ci",
     "test:dev-lifecycle": "node --test scripts/dev-lifecycle.test.mjs scripts/dev-ports.test.mjs scripts/dev-runner.test.mjs",
     "test:dev-compose": "node --test scripts/dev-compose.test.mjs scripts/auto-reply-compose.test.mjs",
-    "test:tailscale-gateway": "node --test apps/tailscale-gateway/build/*.test.mjs apps/tailscale-gateway/src/*.test.mjs deploy/tailscale-derp/render-acl.test.mjs",
+    "test:tailscale-gateway": "node --test apps/tailscale-gateway/build/*.test.mjs apps/tailscale-gateway/src/*.test.mjs deploy/tailscale-derp/render-acl.test.mjs scripts/check-pr-screenshots.test.mjs",
     "dev:prepare": "docker compose stop api worker && docker compose up -d postgres redis object-storage tailscale-gateway && npm run db:migrate",
     "infra:up": "docker compose up -d postgres redis object-storage tailscale-gateway",
     "infra:down": "docker compose stop postgres redis object-storage tailscale-gateway",
