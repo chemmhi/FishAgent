@@ -348,6 +348,51 @@ test('settings echo returns saved items when runtime client resolution is degrad
   }
 });
 
+test('invited user can freely configure custom public model APIs while internal SSRF targets remain blocked', async () => {
+  const store = new MemoryStore();
+  const invitedUser = await store.createAdmin({ email: 'invited-api@example.com', passwordHash: 'hash', displayName: 'Invited User', role: 'user' });
+  const account = await store.createAccount({ adminId: invitedUser.id, platform: 'xianyu', sellerRef: 'seller-invited-api' });
+  const key = 'test-encryption-key';
+  const credentials = new ApiKeyCredentialService(store, key, async () => 'audit-1');
+  const seenUrls: string[] = [];
+  const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+    seenUrls.push(typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url);
+    assert.equal(init?.redirect, 'error');
+    return new Response(JSON.stringify({ data: [{ id: 'gpt-4.1-mini' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  const service = new OpenAISettingsService(store, credentials, key, async () => 'audit-1', fetchImpl);
+
+  const customUrl = 'https://ai.seekmorrow.com/v1';
+  const tested = await service.test({ ...input(invitedUser.id, account.id, 'primary'), baseUrl: customUrl, model: 'gpt-4.1-mini' });
+  assert.equal(tested.ok, true);
+  assert.equal(seenUrls[0], 'https://ai.seekmorrow.com/v1/models');
+
+  const saved = await service.save({ ...input(invitedUser.id, account.id, 'primary'), baseUrl: customUrl, model: 'gpt-4.1-mini' });
+  assert.equal(saved.baseUrl, customUrl);
+  assert.equal(saved.apiKeyConfigured, true);
+
+  const backupHttp = await service.save({ ...input(invitedUser.id, account.id, 'backup'), baseUrl: 'http://8.8.8.8:8080/v1', model: 'deepseek-chat' });
+  assert.equal(backupHttp.baseUrl, 'http://8.8.8.8:8080/v1');
+
+  for (const blockedUrl of [
+    'http://127.0.0.1:8080/v1',
+    'http://localhost:11434/v1',
+    'http://169.254.169.254/latest/meta-data',
+    'http://10.0.0.1:8080/v1',
+    'http://192.168.1.10:8080/v1',
+    'http://[::1]:8080/v1',
+    'http://[::ffff:127.0.0.1]:8080/v1',
+    'http://postgres:5432/v1',
+    'https://user:pass@ai.seekmorrow.com/v1',
+  ]) {
+    await assert.rejects(
+      () => service.save({ ...input(invitedUser.id, account.id, 'primary'), configId: saved.id, expectedVersion: saved.version, baseUrl: blockedUrl }),
+      (error: any) => error?.code === 'MODEL_ORIGIN_NOT_ALLOWED',
+      blockedUrl,
+    );
+  }
+});
+
 async function httpJson(url: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: any }> {
   return new Promise((resolve, reject) => {
     const target = new URL(url);
