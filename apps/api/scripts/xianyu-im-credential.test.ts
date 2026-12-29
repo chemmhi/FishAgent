@@ -466,4 +466,59 @@ describe('xianyu IM credential refresh', () => {
       await service.close();
     }
   });
+
+  it('clears stale IM token degraded state on live platform heartbeat without clearing unrelated degraded sources', async () => {
+    const cleared: Array<{ source: string; startedAt: string }> = [];
+    let onHeartbeatHandler: ((receivedAt: string, epoch?: number) => Promise<void>) | undefined;
+    const baseCredential = { id: 'cred-1', accountId: 'account-1', cookieHeader: 'unb=seller-1; _m_h5_tk=token-1', accessToken: 'access-1', deviceId: 'device-1', status: 'active' as const, generation: 2 };
+    const store = {
+      listAccountVerificationRisks: async () => [],
+      recordAccountDegraded: async () => undefined,
+      clearAccountDegraded: async (input: { source: string; startedAt: string; isCurrent?: () => boolean }) => {
+        assert.equal(input.isCurrent?.(), true);
+        cleared.push({ source: input.source, startedAt: input.startedAt });
+        return undefined;
+      },
+      getAccount: async () => ({ id: 'account-1', platform: 'xianyu', sellerRef: 'seller-1', status: 'degraded' as const, degradedSource: 'mtop.taobao.idlemessage.pc.login.token' }),
+      getCredential: async () => baseCredential,
+      commitCredentialRefresh: async (input: Record<string, unknown>) => ({ ...baseCredential, ...input }),
+      setAccountTransport: async () => undefined,
+    };
+    const mtop = {
+      fetchImToken: async () => ({ success: true, accessToken: 'access-2', cookieHeader: 'unb=seller-1; _m_h5_tk=token-2' }),
+    };
+    const service = new XianyuImService(
+      store as never,
+      mtop as never,
+      {} as never,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (options) => {
+        onHeartbeatHandler = options.onHeartbeat;
+        return {
+          connected: true,
+          connectionEpoch: 1,
+          connect: async () => undefined,
+          disconnect: async () => undefined,
+          dispose: async () => undefined,
+        } as never;
+      },
+    );
+
+    try {
+      await service.startListener('admin-1', 'account-1');
+      assert.ok(onHeartbeatHandler, 'expected IM client to register onHeartbeat callback');
+      await onHeartbeatHandler(new Date().toISOString(), 1);
+      assert.deepEqual(cleared.map((item) => item.source), [
+        'im_listener',
+        'mtop.taobao.idlemessage.pc.login.token',
+      ]);
+    } finally {
+      await service.close();
+    }
+  });
 });

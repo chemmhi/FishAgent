@@ -975,11 +975,13 @@ export class XianyuImService {
         if (!loadedCredential?.cookieHeader) throw new ServiceError(409, 'CREDENTIAL_MISSING', 'account credential is missing');
         let connectionRisks = await this.store.listAccountVerificationRisks(adminId, accountId);
         let tokenRechecked = false;
+        let tokenVerifiedAt: string | undefined;
         let credential: CredentialRecord = loadedCredential;
         if (!credential.accessToken || options.forceCredentialRefresh
           || (this.verificationBrowser?.enabled && account.status === 'verification_required')) {
           credential = await this.refreshCredential(adminId, account, credential);
           tokenRechecked = true;
+          tokenVerifiedAt = new Date().toISOString();
           connectionRisks = this.credentialRecoveryRisks.get(credential) ?? connectionRisks;
         }
         let verificationSessionId = this.credentialVerificationSessions.get(credential);
@@ -1007,6 +1009,7 @@ export class XianyuImService {
             verificationSessionId = this.credentialVerificationSessions.get(refreshed);
             credential = structuredClone(refreshed);
             tokenRechecked = true;
+            tokenVerifiedAt = new Date().toISOString();
             return toImCredential(credential);
           },
           onStatusChange: (status) => {
@@ -1034,6 +1037,7 @@ export class XianyuImService {
             const risks = structuredClone(connectionRisks);
             const startedAt = connectionAttemptStartedAt;
             const tokenVerified = tokenRechecked;
+            const tokenClearAt = tokenVerifiedAt ?? startedAt;
             const connectionEpoch = epoch ?? client.connectionEpoch;
             const live = () => client.connected && client.connectionEpoch === connectionEpoch
               && (!this.clients.has(key) || this.clients.get(key) === client)
@@ -1053,6 +1057,8 @@ export class XianyuImService {
                 if (!live()) return;
               }
               await this.store.clearAccountDegraded({ adminId, accountId, source: 'im_listener', startedAt, expectedGeneration: generation, isCurrent: live });
+              if (!live()) return;
+              await this.store.clearAccountDegraded({ adminId, accountId, source: XIANYU_IM_TOKEN_API, startedAt: tokenClearAt, expectedGeneration: generation, isCurrent: live });
               if (live()) this.scheduleRecentMessageRecovery(adminId, accountId);
             });
           },
