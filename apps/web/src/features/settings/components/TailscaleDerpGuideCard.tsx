@@ -289,7 +289,7 @@ export function TailscaleDerpGuideCard({
                     <div className="account-proxy-tailscale-actions">
                       <a
                         className="derp-guide-ext-link"
-                        href="https://login.tailscale.com/admin/acls"
+                        href="https://console.tailscale.com/admin/acls/file"
                         target="_blank"
                         rel="noreferrer"
                       >
@@ -361,7 +361,7 @@ export function TailscaleDerpGuideCard({
                   <div className="account-proxy-tailscale-actions">
                     <a
                       className="derp-guide-ext-link"
-                      href="https://login.tailscale.com/admin/acls"
+                      href="https://console.tailscale.com/admin/acls/file"
                       target="_blank"
                       rel="noreferrer"
                     >

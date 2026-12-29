@@ -273,7 +273,9 @@ export interface TailscaleDerpServerProbeResultVM {
   localListening: boolean;
   publicReachable: boolean;
   certMatched: boolean;
+  stunReachable?: boolean;
   latencyMs?: number;
+  stunLatencyMs?: number;
   message: string;
 }
 

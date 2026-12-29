@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import dgram from 'node:dgram';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -9,6 +10,7 @@ import {
   BuiltInDerpServerManager,
   DerpServerValidationError,
   isPublicIpv4,
+  probeStunEndpoint,
   readSelfSignedCertInfo,
 } from './derp-server.mjs';
 import { createGatewayServers } from './server.mjs';
@@ -126,6 +128,7 @@ test('BuiltInDerpServerManager validates IP, rotates expired cert, spawns derper
 
     const spawnedArgs = [];
     let probePublicMode = 'reachable';
+    let probeStunOk = true;
     let fetchCount = 0;
 
     const manager = new BuiltInDerpServerManager({
@@ -162,6 +165,11 @@ test('BuiltInDerpServerManager validates IP, rotates expired cert, spawns derper
         }
         return { reachable: false, certMatched: false, latencyMs: 5000, errorMessage: 'TLS connection timed out' };
       },
+      probeStunImpl: async () => (
+        probeStunOk
+          ? { reachable: true, latencyMs: 4 }
+          : { reachable: false, latencyMs: 3000, errorMessage: 'STUN UDP timed out' }
+      ),
     });
 
     // Public IP detection is cached within TTL
@@ -201,12 +209,24 @@ test('BuiltInDerpServerManager validates IP, rotates expired cert, spawns derper
     assert.ok(spawnedArgs[0].includes('-verify-clients'));
     assert.ok(spawnedArgs[0].some((arg) => arg.startsWith('-socket=') && arg.endsWith('active-verifier.sock')));
 
-    // Probe: reachable
+    // Probe: TCP + STUN both reachable
     const p1 = await manager.probe();
     assert.equal(p1.status, 'reachable');
     assert.equal(p1.localListening, true);
     assert.equal(p1.publicReachable, true);
     assert.equal(p1.certMatched, true);
+    assert.equal(p1.stunReachable, true);
+    assert.match(p1.message, /TCP 8443.*UDP 3478/);
+
+    // Probe: TCP reachable but UDP STUN timed out
+    probeStunOk = false;
+    const p1b = await manager.probe();
+    assert.equal(p1b.status, 'inconclusive');
+    assert.equal(p1b.publicReachable, true);
+    assert.equal(p1b.certMatched, true);
+    assert.equal(p1b.stunReachable, false);
+    assert.match(p1b.message, /UDP 3478/);
+    probeStunOk = true;
 
     // Probe: NAT hairpinning inconclusive
     probePublicMode = 'timeout';
@@ -291,6 +311,10 @@ test('gateway HTTP server exposes /v1/derp-server/* routes with token auth and 4
       actualCertName: expectedCertName,
       latencyMs: 5,
     }),
+    probeStunImpl: async () => ({
+      reachable: true,
+      latencyMs: 3,
+    }),
   });
 
   const fakeManager = {
@@ -345,5 +369,30 @@ test('gateway HTTP server exposes /v1/derp-server/* routes with token auth and 4
     httpServer.close();
     socksServer.close();
     rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('probeStunEndpoint sends RFC 5389 STUN Binding Request and validates matching transaction ID', async () => {
+  const server = dgram.createSocket('udp4');
+  let receivedReq;
+  server.on('message', (msg, rinfo) => {
+    receivedReq = Buffer.from(msg);
+    const resp = Buffer.alloc(20);
+    resp.writeUInt16BE(0x0101, 0); // Binding Success Response
+    resp.writeUInt16BE(0x0000, 2);
+    resp.writeUInt32BE(0x2112a442, 4);
+    msg.subarray(8, 20).copy(resp, 8);
+    server.send(resp, rinfo.port, rinfo.address);
+  });
+  await new Promise((resolve) => server.bind(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    const res = await probeStunEndpoint({ host: '127.0.0.1', port, timeoutMs: 1_500 });
+    assert.equal(res.reachable, true);
+    assert.equal(receivedReq.length, 20);
+    assert.equal(receivedReq.readUInt16BE(0), 0x0001);
+    assert.equal(receivedReq.readUInt32BE(4), 0x2112a442);
+  } finally {
+    server.close();
   }
 });
