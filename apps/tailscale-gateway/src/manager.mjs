@@ -7,6 +7,8 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
+export const DERP_VERIFIER_INSTANCE_ID = '__derp_verifier__';
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -166,6 +168,13 @@ export class TailscaleInstanceManager {
   }
 
   pathsForAccount(accountId) {
+    if (accountId === DERP_VERIFIER_INSTANCE_ID) {
+      const dirName = 'derp-verifier';
+      const accountDir = path.join(this.accountsRoot, dirName);
+      const stateFile = path.join(accountDir, 'tailscaled.state');
+      const socketPath = path.join(this.socketsRoot, 'derp-verifier.sock');
+      return { dirName, accountDir, stateFile, socketPath, hostname: 'fishagent-derp-verifier' };
+    }
     const dirName = safeAccountDirName(accountId);
     const accountDir = path.join(this.accountsRoot, dirName);
     const stateFile = path.join(accountDir, 'tailscaled.state');
@@ -454,45 +463,154 @@ export class TailscaleInstanceManager {
     });
   }
 
+  async stopInstanceUnlocked(accountId, options = {}) {
+    const entry = this.instances.get(accountId);
+    if (entry) {
+      if (entry.loginChild && entry.loginChild.exitCode === null) {
+        try { entry.loginChild.kill('SIGTERM'); } catch { /* ignore */ }
+      }
+      if (entry.child && entry.child.exitCode === null) {
+        entry.child.kill('SIGTERM');
+        const deadline = Date.now() + 3_000;
+        while (entry.child.exitCode === null && Date.now() < deadline) {
+          await sleep(100);
+        }
+        if (entry.child.exitCode === null) {
+          try { entry.child.kill('SIGKILL'); } catch { /* ignore */ }
+        }
+      }
+      try { unlinkSync(entry.socketPath); } catch { /* ignore */ }
+      this.instances.delete(accountId);
+    }
+
+    if (options.purgeState) {
+      const { accountDir, socketPath } = this.pathsForAccount(accountId);
+      try { unlinkSync(socketPath); } catch { /* ignore */ }
+      try { rmSync(accountDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      if (accountId !== DERP_VERIFIER_INSTANCE_ID) {
+        delete this.manifest.accounts[accountId];
+      }
+    } else if (accountId !== DERP_VERIFIER_INSTANCE_ID && this.manifest.accounts[accountId]) {
+      this.manifest.accounts[accountId] = {
+        ...this.manifest.accounts[accountId],
+        enabled: false,
+        exitNodeIp: undefined,
+        exitNodeName: undefined,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
+    return { accountId, stopped: true, purged: Boolean(options.purgeState) };
+  }
+
   async stopInstance(accountId, options = {}) {
     return this.withAccountLock(accountId, async () => {
-      const entry = this.instances.get(accountId);
-      if (entry) {
-        if (entry.loginChild && entry.loginChild.exitCode === null) {
-          try { entry.loginChild.kill('SIGTERM'); } catch { /* ignore */ }
+      const result = await this.stopInstanceUnlocked(accountId, options);
+      this.saveManifest();
+      return result;
+    });
+  }
+
+  formatDerpVerifierStatus(entry, status) {
+    const { socketPath, hostname } = this.pathsForAccount(DERP_VERIFIER_INSTANCE_ID);
+    return {
+      running: status.backendState === 'Running',
+      backendState: status.backendState,
+      authUrl: status.backendState === 'Running' ? undefined : status.authUrl,
+      selfIp: status.selfIp,
+      selfHostName: status.selfHostName ?? entry?.hostname ?? hostname,
+      selfRelay: status.selfRelay,
+      socketPath,
+      hasServerAuthKey: this.hasDefaultAuthKey(),
+    };
+  }
+
+  async getDerpVerifierStatus() {
+    return this.withAccountLock(DERP_VERIFIER_INSTANCE_ID, async () => {
+      const saved = this.manifest.derpVerifier;
+      const existing = this.instances.get(DERP_VERIFIER_INSTANCE_ID);
+      if (!existing || !existing.child || existing.child.exitCode !== null) {
+        if (!saved?.enabled) {
+          return this.formatDerpVerifierStatus(undefined, { backendState: 'NotStarted' });
         }
-        if (entry.child && entry.child.exitCode === null) {
-          entry.child.kill('SIGTERM');
-          const deadline = Date.now() + 3_000;
-          while (entry.child.exitCode === null && Date.now() < deadline) {
-            await sleep(100);
+        const restored = await this.ensureDaemonRunning(DERP_VERIFIER_INSTANCE_ID);
+        const status = await this.readRawStatus(restored);
+        return this.formatDerpVerifierStatus(restored, status);
+      }
+      const status = await this.readRawStatus(existing);
+      return this.formatDerpVerifierStatus(existing, status);
+    });
+  }
+
+  async ensureDerpVerifier(options = {}) {
+    return this.withAccountLock(DERP_VERIFIER_INSTANCE_ID, async () => {
+      const entry = await this.ensureDaemonRunning(DERP_VERIFIER_INSTANCE_ID);
+      let status = await this.readRawStatus(entry);
+      const authKey = typeof options.authKey === 'string' && options.authKey.trim()
+        ? options.authKey.trim()
+        : this.defaultAuthKey;
+
+      if (status.backendState !== 'Running') {
+        if (authKey) {
+          const upArgs = [
+            'up',
+            `--hostname=${entry.hostname}`,
+            `--authkey=${authKey}`,
+            '--accept-dns=false',
+            '--accept-routes=false',
+            '--timeout=20s',
+          ];
+          await this.runTailscaleCli(entry.socketPath, upArgs, 25_000);
+          status = await this.readRawStatus(entry);
+        } else {
+          if (!entry.loginChild || entry.loginChild.exitCode !== null) {
+            const upArgs = [
+              `--socket=${entry.socketPath}`,
+              'up',
+              `--hostname=${entry.hostname}`,
+              '--accept-dns=false',
+              '--accept-routes=false',
+            ];
+            entry.loginChild = spawn(this.tailscaleBin, upArgs, { stdio: ['ignore', 'ignore', 'ignore'] });
+            entry.loginChild.once('error', () => { entry.loginChild = null; });
+            entry.loginChild.once('exit', () => { entry.loginChild = null; });
           }
-          if (entry.child.exitCode === null) {
-            try { entry.child.kill('SIGKILL'); } catch { /* ignore */ }
+
+          const deadline = Date.now() + 8_000;
+          while (Date.now() < deadline) {
+            status = await this.readRawStatus(entry);
+            if (status.backendState === 'Running' || status.authUrl) break;
+            await sleep(250);
           }
         }
-        try { unlinkSync(entry.socketPath); } catch { /* ignore */ }
-        this.instances.delete(accountId);
       }
 
-      if (options.purgeState) {
-        const { accountDir, socketPath } = this.pathsForAccount(accountId);
-        try { unlinkSync(socketPath); } catch { /* ignore */ }
-        try { rmSync(accountDir, { recursive: true, force: true }); } catch { /* ignore */ }
-        delete this.manifest.accounts[accountId];
-        this.saveManifest();
-      } else if (this.manifest.accounts[accountId]) {
-        this.manifest.accounts[accountId] = {
-          ...this.manifest.accounts[accountId],
-          enabled: false,
-          exitNodeIp: undefined,
-          exitNodeName: undefined,
+      if (options.persist !== false) {
+        this.manifest.derpVerifier = {
+          enabled: true,
           updatedAt: new Date().toISOString(),
         };
         this.saveManifest();
       }
 
-      return { accountId, stopped: true, purged: Boolean(options.purgeState) };
+      return this.formatDerpVerifierStatus(entry, status);
+    });
+  }
+
+  async stopDerpVerifier(options = {}) {
+    return this.withAccountLock(DERP_VERIFIER_INSTANCE_ID, async () => {
+      const result = await this.stopInstanceUnlocked(DERP_VERIFIER_INSTANCE_ID, options);
+      if (options.purgeState) {
+        delete this.manifest.derpVerifier;
+      } else if (this.manifest.derpVerifier) {
+        this.manifest.derpVerifier = {
+          ...this.manifest.derpVerifier,
+          enabled: false,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      this.saveManifest();
+      return { stopped: result.stopped, purged: result.purged };
     });
   }
 
@@ -502,6 +620,7 @@ export class TailscaleInstanceManager {
    * is alive AND explicitly bound to an exit node IP.
    */
   resolveSocksUpstream(accountId, expectedExitNodeIp) {
+    if (accountId === DERP_VERIFIER_INSTANCE_ID) return null;
     const entry = this.instances.get(accountId);
     if (!entry || !entry.child || entry.child.exitCode !== null || entry.child.killed) return null;
     if (!entry.exitNodeIp) return null;
@@ -510,6 +629,14 @@ export class TailscaleInstanceManager {
   }
 
   async restoreAll() {
+    if (this.manifest.derpVerifier?.enabled) {
+      try {
+        await this.ensureDerpVerifier({ persist: true });
+        this.logger.log?.('[tailscale-gateway] restored derp-verifier');
+      } catch (error) {
+        this.logger.warn?.('[tailscale-gateway] restore failed for derp-verifier:', error instanceof Error ? error.message : String(error));
+      }
+    }
     const entries = Object.values(this.manifest.accounts).filter((item) => item?.enabled && item?.exitNodeIp);
     for (const item of entries) {
       try {

@@ -237,6 +237,20 @@ export interface TailscaleConnectInput {
   exitNodeName?: string;
 }
 
+export interface TailscaleDerpVerifierStatusVM {
+  gatewayConfigured: boolean;
+  gatewayReachable: boolean;
+  running: boolean;
+  backendState: string;
+  authUrl?: string;
+  selfIp?: string;
+  selfHostName?: string;
+  selfRelay?: string;
+  socketPath: string;
+  hasServerAuthKey: boolean;
+  errorMessage?: string;
+}
+
 export interface AccountProxyTestResultVM {
   ok: boolean;
   mode: AccountProxyMode;

@@ -38,6 +38,7 @@ DERP_STUN_PORT="${DERP_STUN_PORT:-3478}"
 DERP_CERT_MODE="${DERP_CERT_MODE:-manual}"
 DERP_CERTS_HOST_DIR="${DERP_CERTS_HOST_DIR:-./certs}"
 DERP_VERIFY_CLIENTS="${DERP_VERIFY_CLIENTS:-false}"
+DERP_GATEWAY_VOLUME="${DERP_GATEWAY_VOLUME:-}"
 DERP_TAILSCALE_SOCKET="${DERP_TAILSCALE_SOCKET:-}"
 DERP_REGION_ID="${DERP_REGION_ID:-900}"
 DERP_REGION_CODE="${DERP_REGION_CODE:-cn}"
@@ -66,15 +67,37 @@ if [[ "$DERP_CERT_MODE" == "manual" ]]; then
   fi
 fi
 
+compose_file_args=(-f docker-compose.yml)
 compose_profile_args=()
 use_sidecar=0
-if [[ "$DERP_VERIFY_CLIENTS" == "true" && -z "$DERP_TAILSCALE_SOCKET" ]]; then
+if [[ "$DERP_VERIFY_CLIENTS" == "true" && -n "$DERP_GATEWAY_VOLUME" ]]; then
+  [[ "$DERP_GATEWAY_VOLUME" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] \
+    || fail "DERP_GATEWAY_VOLUME 包含非法字符（当前值: ${DERP_GATEWAY_VOLUME}）。"
+  if [[ -z "$DERP_TAILSCALE_SOCKET" ]]; then
+    DERP_TAILSCALE_SOCKET="/var/lib/tailscale-gateway/sockets/derp-verifier.sock"
+    export DERP_TAILSCALE_SOCKET
+  fi
+  cat > docker-compose.gateway-volume.yml <<EOF
+services:
+  tailscale-derp:
+    volumes:
+      - ${DERP_GATEWAY_VOLUME}:/var/lib/tailscale-gateway:ro
+
+volumes:
+  ${DERP_GATEWAY_VOLUME}:
+    external: true
+EOF
+  compose_file_args+=(-f docker-compose.gateway-volume.yml)
+elif [[ "$DERP_VERIFY_CLIENTS" == "true" && -z "$DERP_TAILSCALE_SOCKET" ]]; then
+  rm -f docker-compose.gateway-volume.yml
   compose_profile_args+=(--profile verify)
   use_sidecar=1
+else
+  rm -f docker-compose.gateway-volume.yml
 fi
 
-docker compose "${compose_profile_args[@]}" config --quiet
-docker compose "${compose_profile_args[@]}" up -d --build
+docker compose "${compose_file_args[@]}" "${compose_profile_args[@]}" config --quiet
+docker compose "${compose_file_args[@]}" "${compose_profile_args[@]}" up -d --build
 
 if (( use_sidecar == 1 )); then
   printf '\n[tailscale-derp] 已启用内置客户端身份校验（tailscale-auth sidecar），正在检查登录状态...\n'

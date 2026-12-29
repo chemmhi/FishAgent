@@ -28,6 +28,20 @@ export interface TailscaleGatewayInstanceStatus {
   errorMessage?: string;
 }
 
+export interface TailscaleDerpVerifierStatus {
+  gatewayConfigured: boolean;
+  gatewayReachable: boolean;
+  running: boolean;
+  backendState: string;
+  authUrl?: string;
+  selfIp?: string;
+  selfHostName?: string;
+  selfRelay?: string;
+  socketPath: string;
+  hasServerAuthKey: boolean;
+  errorMessage?: string;
+}
+
 export interface TailscaleGatewayConfig {
   url?: string;
   token?: string;
@@ -49,6 +63,9 @@ export interface TailscaleGatewayClient {
     persist?: boolean;
   }): Promise<TailscaleGatewayInstanceStatus>;
   stopInstance(accountId: string, options?: { purgeState?: boolean }): Promise<void>;
+  getDerpVerifierStatus?(): Promise<TailscaleDerpVerifierStatus>;
+  ensureDerpVerifier?(input?: { authKey?: string; persist?: boolean }): Promise<TailscaleDerpVerifierStatus>;
+  stopDerpVerifier?(options?: { purgeState?: boolean }): Promise<void>;
 }
 
 export class HttpTailscaleGatewayClient implements TailscaleGatewayClient {
@@ -152,6 +169,85 @@ export class HttpTailscaleGatewayClient implements TailscaleGatewayClient {
       await this.requestJson(`/v1/instances/${encodeURIComponent(accountId)}${suffix}`, { method: 'DELETE' }, 10_000);
     } catch {
       // Best-effort cleanup when switching back to direct or deleting an account.
+    }
+  }
+
+  async getDerpVerifierStatus(): Promise<TailscaleDerpVerifierStatus> {
+    const defaultSocketPath = '/var/lib/tailscale-gateway/sockets/derp-verifier.sock';
+    if (!this.configured) {
+      return {
+        gatewayConfigured: false,
+        gatewayReachable: false,
+        running: false,
+        backendState: 'Unconfigured',
+        socketPath: defaultSocketPath,
+        hasServerAuthKey: false,
+        errorMessage: '服务端未配置 TAILSCALE_GATEWAY_URL，无法托管 DERP 校验节点',
+      };
+    }
+    try {
+      const data = await this.requestJson<Omit<TailscaleDerpVerifierStatus, 'gatewayConfigured' | 'gatewayReachable'>>(
+        '/v1/derp-verifier/status',
+        { method: 'GET' },
+      );
+      return {
+        ...data,
+        socketPath: data.socketPath || defaultSocketPath,
+        gatewayConfigured: true,
+        gatewayReachable: true,
+      };
+    } catch (error) {
+      return {
+        gatewayConfigured: true,
+        gatewayReachable: false,
+        running: false,
+        backendState: 'Unreachable',
+        socketPath: defaultSocketPath,
+        hasServerAuthKey: false,
+        errorMessage: error instanceof Error ? error.message : '无法连接 tailscale-gateway 服务',
+      };
+    }
+  }
+
+  async ensureDerpVerifier(input: { authKey?: string; persist?: boolean } = {}): Promise<TailscaleDerpVerifierStatus> {
+    if (!this.configured) {
+      throw new AccountProxyError('ACCOUNT_PROXY_UNREACHABLE', '服务端未启用 tailscale-gateway 托管服务，请通过 Compose 启动 tailscale-gateway');
+    }
+    try {
+      const data = await this.requestJson<Omit<TailscaleDerpVerifierStatus, 'gatewayConfigured' | 'gatewayReachable'>>(
+        '/v1/derp-verifier/ensure',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            ...(input.authKey ? { authKey: input.authKey } : {}),
+            ...(input.persist !== undefined ? { persist: input.persist } : {}),
+          }),
+        },
+        30_000,
+      );
+      return {
+        ...data,
+        socketPath: data.socketPath || '/var/lib/tailscale-gateway/sockets/derp-verifier.sock',
+        gatewayConfigured: true,
+        gatewayReachable: true,
+      };
+    } catch (error) {
+      if (error instanceof AccountProxyError) throw error;
+      throw new AccountProxyError(
+        'ACCOUNT_PROXY_UNREACHABLE',
+        `无法连接 tailscale-gateway 托管服务：${error instanceof Error ? error.message : String(error)}`,
+        { statusCode: 502, retryable: true, cause: error },
+      );
+    }
+  }
+
+  async stopDerpVerifier(options: { purgeState?: boolean } = {}): Promise<void> {
+    if (!this.configured) return;
+    const suffix = options.purgeState ? '?purge=true' : '';
+    try {
+      await this.requestJson(`/v1/derp-verifier${suffix}`, { method: 'DELETE' }, 10_000);
+    } catch {
+      // Best-effort stop.
     }
   }
 

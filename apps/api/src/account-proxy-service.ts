@@ -24,7 +24,11 @@ import {
   type AccountWebSocketFactory,
 } from './account-proxy-transport.js';
 import type { ChromiumProxyLaunchConfig } from './account-proxy-bridge.js';
-import type { TailscaleGatewayClient, TailscaleGatewayInstanceStatus } from './tailscale-gateway-client.js';
+import type {
+  TailscaleDerpVerifierStatus,
+  TailscaleGatewayClient,
+  TailscaleGatewayInstanceStatus,
+} from './tailscale-gateway-client.js';
 
 export interface AccountProxyTestResult {
   ok: boolean;
@@ -49,7 +53,7 @@ export interface AccountProxyServiceOptions {
   baseFetch?: typeof fetch;
   onProxyChanged?: (input: { adminId: string; accountId: string; configVersion: number }) => Promise<void> | void;
   onRemoteInvalidate?: (accountId: string) => void;
-  audit?: (input: { adminId: string; action: string; accountId: string; payload?: unknown; requestId?: string; traceId?: string }) => Promise<void> | void;
+  audit?: (input: { adminId: string; action: string; accountId?: string; payload?: unknown; requestId?: string; traceId?: string }) => Promise<void> | void;
 }
 
 export class AccountProxyService {
@@ -164,6 +168,65 @@ export class AccountProxyService {
       adminId: input.adminId,
       action: 'account.proxy.tailscale.disconnected',
       accountId: input.accountId,
+      requestId: input.requestId,
+      traceId: input.traceId,
+      payload: { purgeState: Boolean(input.purgeState) },
+    });
+    return { stopped: true };
+  }
+
+  async getDerpVerifierStatus(): Promise<TailscaleDerpVerifierStatus> {
+    if (!this.tailscaleGateway?.configured || !this.tailscaleGateway.getDerpVerifierStatus) {
+      return {
+        gatewayConfigured: false,
+        gatewayReachable: false,
+        running: false,
+        backendState: 'Unconfigured',
+        socketPath: '/var/lib/tailscale-gateway/sockets/derp-verifier.sock',
+        hasServerAuthKey: false,
+        errorMessage: '服务端未启用 tailscale-gateway 托管服务',
+      };
+    }
+    return this.tailscaleGateway.getDerpVerifierStatus();
+  }
+
+  async connectDerpVerifier(input: {
+    adminId: string;
+    authKey?: string;
+    requestId?: string;
+    traceId?: string;
+  }): Promise<TailscaleDerpVerifierStatus> {
+    if (!this.tailscaleGateway?.configured || !this.tailscaleGateway.ensureDerpVerifier) {
+      throw new AccountProxyError('ACCOUNT_PROXY_UNREACHABLE', '服务端未启用 tailscale-gateway 托管服务，请通过 Compose 启动 tailscale-gateway');
+    }
+    const status = await this.tailscaleGateway.ensureDerpVerifier({
+      authKey: input.authKey?.trim() || undefined,
+      persist: true,
+    });
+    await this.audit?.({
+      adminId: input.adminId,
+      action: 'system.tailscale.derp_verifier.connected',
+      requestId: input.requestId,
+      traceId: input.traceId,
+      payload: {
+        usedAuthKey: Boolean(input.authKey?.trim()),
+        running: status.running,
+        backendState: status.backendState,
+      },
+    });
+    return status;
+  }
+
+  async disconnectDerpVerifier(input: {
+    adminId: string;
+    purgeState?: boolean;
+    requestId?: string;
+    traceId?: string;
+  }): Promise<{ stopped: boolean }> {
+    await this.tailscaleGateway?.stopDerpVerifier?.({ purgeState: input.purgeState });
+    await this.audit?.({
+      adminId: input.adminId,
+      action: 'system.tailscale.derp_verifier.disconnected',
       requestId: input.requestId,
       traceId: input.traceId,
       payload: { purgeState: Boolean(input.purgeState) },

@@ -7,6 +7,7 @@ import { Toast } from '../../../shared/ui/Toast';
 import { useErrorToast } from '../../../shared/ui/useErrorToast';
 import type { AccountProxySettingsController } from '../proxy-controller';
 import type { AccountProxyMode, AccountProxyProtocol } from '../types';
+import { TailscaleDerpGuideCard } from './TailscaleDerpGuideCard';
 
 interface ProxyDraft {
   mode: AccountProxyMode;
@@ -37,11 +38,13 @@ export function AccountProxyPanel({
   controller,
   accountName,
   accountId,
+  canManageDerpVerifier = false,
   onSaved,
 }: {
   controller: AccountProxySettingsController;
   accountName?: string;
   accountId?: string;
+  canManageDerpVerifier?: boolean;
   onSaved?: () => void;
 }) {
   const { state, testState, tailscaleState } = controller;
@@ -537,6 +540,10 @@ export function AccountProxyPanel({
             </Button>
           </div>
         </Form>
+
+        {canManageDerpVerifier && (
+          <TailscaleDerpGuideCard controller={controller} defaultExpanded={isTailscaleMode} />
+        )}
       </div>
     </>
   );

@@ -667,3 +667,126 @@ test('proxiedFetch preserves multipart FormData binary uploads when callers pass
     await new Promise<void>((resolve) => targetServer.close(() => resolve()));
   }
 });
+
+test('DERP verifier endpoints require platform admin role (403 for invited user, 200 for admin)', async () => {
+  const gatewayStub = {
+    configured: true,
+    proxyHost: '127.0.0.1',
+    socksPort: 18091,
+    token: 'tok',
+    getStatus: async (accountId: string) => ({
+      gatewayConfigured: true,
+      gatewayReachable: true,
+      accountId,
+      running: false,
+      backendState: 'NotStarted',
+      hasServerAuthKey: false,
+      exitNodes: [],
+    }),
+    ensureConnected: async (accountId: string) => ({
+      gatewayConfigured: true,
+      gatewayReachable: true,
+      accountId,
+      running: false,
+      backendState: 'NeedsLogin',
+      hasServerAuthKey: false,
+      exitNodes: [],
+    }),
+    stopInstance: async () => undefined,
+    getDerpVerifierStatus: async () => ({
+      gatewayConfigured: true,
+      gatewayReachable: true,
+      running: true,
+      backendState: 'Running',
+      selfIp: '100.88.0.20',
+      selfHostName: 'fishagent-derp-verifier',
+      socketPath: '/var/lib/tailscale-gateway/sockets/derp-verifier.sock',
+      hasServerAuthKey: false,
+    }),
+    ensureDerpVerifier: async () => ({
+      gatewayConfigured: true,
+      gatewayReachable: true,
+      running: true,
+      backendState: 'Running',
+      selfIp: '100.88.0.20',
+      selfHostName: 'fishagent-derp-verifier',
+      socketPath: '/var/lib/tailscale-gateway/sockets/derp-verifier.sock',
+      hasServerAuthKey: false,
+    }),
+    stopDerpVerifier: async () => undefined,
+  };
+
+  const config = loadConfig({
+    ...process.env,
+    HOST: '127.0.0.1',
+    PORT: '0',
+    ALLOW_IN_MEMORY: 'true',
+    XIANYU_QR_MODE: 'stub',
+  });
+  const runtime = createApp(config, { tailscaleGatewayClient: gatewayStub });
+  await runtime.listen();
+  const baseUrl = `http://127.0.0.1:${(runtime.server.address() as net.AddressInfo).port}`;
+
+  try {
+    const bootRes = await fetch(`${baseUrl}/api/v1/auth/bootstrap`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'boot-derp-rbac' },
+      body: JSON.stringify({ email: 'admin-derp@example.com', password: 'Password123!', displayName: 'Admin' }),
+    });
+    assert.equal(bootRes.status, 200);
+    const adminCookies = bootRes.headers.getSetCookie().map((c) => c.split(';', 1)[0]).join('; ');
+    const adminCsrf = bootRes.headers.getSetCookie().find((c) => c.startsWith('csrf_token='))?.split(';', 1)[0]?.split('=')[1] ?? '';
+
+    // Create invite and register non-admin user (role='user')
+    const inviteRes = await fetch(`${baseUrl}/api/v1/auth/invites`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookies, 'x-csrf-token': adminCsrf, 'idempotency-key': 'inv-derp-1' },
+      body: JSON.stringify({ requestKey: 'inv-derp-1', days: 7 }),
+    });
+    assert.equal(inviteRes.status, 201);
+    const inviteCode = ((await inviteRes.json()) as { data: { invite: { code: string } } }).data.invite.code;
+
+    const regRes = await fetch(`${baseUrl}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'reg-derp-1' },
+      body: JSON.stringify({ email: 'member-derp@example.com', password: 'Password123!', displayName: 'Member', inviteCode }),
+    });
+    assert.equal(regRes.status, 201);
+    const userCookies = regRes.headers.getSetCookie().map((c) => c.split(';', 1)[0]).join('; ');
+    const userCsrf = regRes.headers.getSetCookie().find((c) => c.startsWith('csrf_token='))?.split(';', 1)[0]?.split('=')[1] ?? '';
+
+    // Non-admin user must get 403 on all 3 DERP verifier endpoints
+    const userGet = await fetch(`${baseUrl}/api/v1/settings/tailscale-derp/verifier`, { headers: { cookie: userCookies } });
+    assert.equal(userGet.status, 403);
+    const userConnect = await fetch(`${baseUrl}/api/v1/settings/tailscale-derp/verifier/connect`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: userCookies, 'x-csrf-token': userCsrf },
+      body: JSON.stringify({ authKey: 'tskey-auth-evil' }),
+    });
+    assert.equal(userConnect.status, 403);
+    const userDisconnect = await fetch(`${baseUrl}/api/v1/settings/tailscale-derp/verifier/disconnect`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: userCookies, 'x-csrf-token': userCsrf },
+      body: JSON.stringify({ purgeState: true }),
+    });
+    assert.equal(userDisconnect.status, 403);
+
+    // Platform admin gets 200 on all 3 endpoints
+    const adminGet = await fetch(`${baseUrl}/api/v1/settings/tailscale-derp/verifier`, { headers: { cookie: adminCookies } });
+    assert.equal(adminGet.status, 200);
+    const adminConnect = await fetch(`${baseUrl}/api/v1/settings/tailscale-derp/verifier/connect`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookies, 'x-csrf-token': adminCsrf },
+      body: JSON.stringify({ authKey: 'tskey-auth-ok' }),
+    });
+    assert.equal(adminConnect.status, 200);
+    const adminDisconnect = await fetch(`${baseUrl}/api/v1/settings/tailscale-derp/verifier/disconnect`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookies, 'x-csrf-token': adminCsrf },
+      body: JSON.stringify({ purgeState: false }),
+    });
+    assert.equal(adminDisconnect.status, 200);
+  } finally {
+    await runtime.close();
+  }
+});

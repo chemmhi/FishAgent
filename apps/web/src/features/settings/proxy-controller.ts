@@ -6,6 +6,7 @@ import type {
   AccountProxyTestInput,
   AccountProxyTestResultVM,
   TailscaleConnectInput,
+  TailscaleDerpVerifierStatusVM,
   TailscaleGatewayStatusVM,
 } from './types';
 
@@ -21,10 +22,17 @@ export interface TailscaleControlState {
   error: string | null;
 }
 
+export interface TailscaleDerpVerifierState {
+  phase: 'idle' | 'loading' | 'connecting' | 'ready' | 'error';
+  status: TailscaleDerpVerifierStatusVM | null;
+  error: string | null;
+}
+
 export interface AccountProxySettingsController {
   state: AccountProxySettingsState;
   testState: AccountProxyTestState;
   tailscaleState: TailscaleControlState;
+  derpVerifierState: TailscaleDerpVerifierState;
   reload(): Promise<void>;
   save(input: Omit<AccountProxySaveInput, 'accountId'>): Promise<void>;
   test(input?: Omit<AccountProxyTestInput, 'accountId'>): Promise<AccountProxyTestResultVM | null>;
@@ -32,6 +40,9 @@ export interface AccountProxySettingsController {
   refreshTailscaleStatus(): Promise<TailscaleGatewayStatusVM | null>;
   connectTailscale(input?: Omit<TailscaleConnectInput, 'accountId'>): Promise<TailscaleGatewayStatusVM | null>;
   disconnectTailscale(purgeState?: boolean): Promise<void>;
+  refreshDerpVerifierStatus(): Promise<TailscaleDerpVerifierStatusVM | null>;
+  connectDerpVerifier(authKey?: string): Promise<TailscaleDerpVerifierStatusVM | null>;
+  disconnectDerpVerifier(purgeState?: boolean): Promise<void>;
 }
 
 export function useAccountProxySettingsController(
@@ -49,6 +60,11 @@ export function useAccountProxySettingsController(
     error: null,
   });
   const [tailscaleState, setTailscaleState] = useState<TailscaleControlState>({
+    phase: 'idle',
+    status: null,
+    error: null,
+  });
+  const [derpVerifierState, setDerpVerifierState] = useState<TailscaleDerpVerifierState>({
     phase: 'idle',
     status: null,
     error: null,
@@ -176,10 +192,56 @@ export function useAccountProxySettingsController(
     }
   }, [api, accountId]);
 
+  const refreshDerpVerifierStatus = useCallback(async () => {
+    if (!api.getDerpVerifierStatus) return null;
+    setDerpVerifierState((prev) => ({ ...prev, phase: prev.status ? prev.phase : 'loading', error: null }));
+    try {
+      const status = await api.getDerpVerifierStatus();
+      setDerpVerifierState({ phase: 'ready', status, error: status.errorMessage ?? null });
+      return status;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '查询 DERP 校验节点状态失败';
+      setDerpVerifierState((prev) => ({ phase: 'error', status: prev.status, error: message }));
+      return null;
+    }
+  }, [api]);
+
+  const connectDerpVerifier = useCallback(async (authKey?: string) => {
+    if (!api.connectDerpVerifier) return null;
+    setDerpVerifierState((prev) => ({ ...prev, phase: 'connecting', error: null }));
+    try {
+      const status = await api.connectDerpVerifier(authKey);
+      setDerpVerifierState({ phase: 'ready', status, error: status.errorMessage ?? null });
+      return status;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '授权 DERP 校验节点失败，请检查 Auth Key 或托管网关状态';
+      setDerpVerifierState((prev) => ({ phase: 'error', status: prev.status, error: message }));
+      return null;
+    }
+  }, [api]);
+
+  const disconnectDerpVerifier = useCallback(async (purgeState = false) => {
+    if (!api.disconnectDerpVerifier) return;
+    setDerpVerifierState((prev) => ({ ...prev, phase: 'connecting', error: null }));
+    try {
+      await api.disconnectDerpVerifier(purgeState);
+      if (api.getDerpVerifierStatus) {
+        const status = await api.getDerpVerifierStatus();
+        setDerpVerifierState({ phase: 'ready', status, error: null });
+      } else {
+        setDerpVerifierState({ phase: 'idle', status: null, error: null });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '断开 DERP 校验节点失败';
+      setDerpVerifierState((prev) => ({ phase: 'error', status: prev.status, error: message }));
+    }
+  }, [api]);
+
   return {
     state,
     testState,
     tailscaleState,
+    derpVerifierState,
     reload,
     save,
     test,
@@ -187,5 +249,8 @@ export function useAccountProxySettingsController(
     refreshTailscaleStatus,
     connectTailscale,
     disconnectTailscale,
+    refreshDerpVerifierStatus,
+    connectDerpVerifier,
+    disconnectDerpVerifier,
   };
 }
