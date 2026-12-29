@@ -6,6 +6,19 @@ export interface AutoReplyContextDocumentOptions {
   maxOrders: number;
 }
 
+const PRODUCT_KNOWLEDGE_LIMIT = 5_000;
+
+// Count code points so an emoji at the cutoff never leaves half a surrogate pair.
+export function formatProductKnowledgeBase(value: string | undefined): string | undefined {
+  const text = value?.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  if (!text) return undefined;
+  if (text.length <= PRODUCT_KNOWLEDGE_LIMIT) return text;
+  const chars = Array.from(text);
+  return chars.length <= PRODUCT_KNOWLEDGE_LIMIT
+    ? text
+    : `${chars.slice(0, PRODUCT_KNOWLEDGE_LIMIT - 1).join('').trimEnd()}…`;
+}
+
 /**
  * Render model-facing context as a compact document instead of JSON. Internal
  * identifiers are intentionally omitted; they are useful for routing and
@@ -56,7 +69,7 @@ export function formatAutoReplyContextDocument(
   if (product) {
     lines.push('', '商品事实：', `- 标题：${textValue(trimField(product.title, options.maxFieldLength))}`, `- 价格：${formatPrice(product.priceMinor)}`);
     appendOptionalLine(lines, '- 说明', trimField(product.description, options.maxFieldLength));
-    appendOptionalLine(lines, '- 知识库', trimField(product.knowledgeBase, options.maxFieldLength));
+    appendOptionalLine(lines, '- 知识库', formatProductKnowledgeBase(product.knowledgeBase));
     appendOptionalLine(lines, '- 回复模板', trimField(product.defaultReplyTemplate, options.maxFieldLength));
   } else {
     lines.push('', '商品事实：无');

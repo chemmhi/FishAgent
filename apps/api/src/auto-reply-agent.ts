@@ -1,7 +1,7 @@
 import type { AutoReplyConversationContext, AutoReplyMessageContext, AutoReplyOrderContext, AutoReplyProductContext, Store } from './domain.js';
 import type { AutoReplyAgentConfig } from './auto-reply-agent-config.js';
 import type { AutoReplyClassification, AutoReplyContext, AutoReplyGeneratedReply, AutoReplyGenerator, AutoReplyGeneratorObserver, AutoReplyGeneratorObservation } from './auto-reply.js';
-import { formatAutoReplyContextDocument } from './auto-reply-context-document.js';
+import { formatAutoReplyContextDocument, formatProductKnowledgeBase } from './auto-reply-context-document.js';
 import { buildAutoReplyModelContent } from './auto-reply-multimodal.js';
 import { AUTO_REPLY_STRUCTURED_OUTPUT, parseAutoReplyModelDecision, parseJsonObject } from './auto-reply-output.js';
 import { digestJson } from './security.js';
@@ -124,6 +124,7 @@ export class ToolCallingAutoReplyAgent implements AutoReplyGenerator {
       '2. 工具调用按工具自身的参数和语义说明执行；当前上下文已经足够时直接回复，不要调用工具。',
       '3. 外部事实来源只能补充通用知识，不得覆盖本地商品、库存、价格、订单、发货或售后事实。',
       '4. handoff 只能作为最后手段：相关工具已经尝试且仍无结果、工具失败，或请求明确不适合工具时，才返回 {"decision":"handoff","reason":"简短原因"}。',
+      '普通商品咨询有多个问题时，查询后只要部分事实已确认，就用 reply 逐项回答；缺失或矛盾的部分说明需要核实，不猜测、不承诺。不得因此放宽交易、隐私、安全或必须转人工的限制。',
       '5. decision 只能是 skip、reply 或 handoff；skip 必须基于上一轮问题、Agent 回复和当前消息的语义关系判断，不得依赖固定确认词表；禁止返回 Markdown、解释、前后缀或未包裹的纯文本。',
     ].join('\n');
     const messages: ModelMessage[] = [
@@ -424,7 +425,7 @@ export class ToolCallingAutoReplyAgent implements AutoReplyGenerator {
       ...(normalizedKeywords?.length ? { keywords: normalizedKeywords } : {}),
       limit,
     });
-    const structured = { ok: true, keyword: normalizedKeyword, keywords: normalizedKeywords, searchMode: result.searchMode, products: result.items.map(safeProduct), total: result.total };
+    const structured = { ok: true, keyword: normalizedKeyword, keywords: normalizedKeywords, searchMode: result.searchMode, products: result.items.map(item => safeProduct(item, 'catalog')), total: result.total };
     return { structured, text: formatShopProducts(structured) };
   }
 }
@@ -587,7 +588,7 @@ function summarizeToolResult(name: AutoReplyToolName, result: Record<string, unk
   }
 }
 
-function safeProduct(product: AutoReplyProductContext): Record<string, unknown> {
+function safeProduct(product: AutoReplyProductContext, view: 'detail' | 'catalog' = 'detail'): Record<string, unknown> {
   // Keep only facts that can change the buyer-facing answer. Persisted
   // attributes, timestamps, assets, SKUs and account metadata are excluded;
   // public engagement metrics are retained because buyers may ask about them.
@@ -599,7 +600,7 @@ function safeProduct(product: AutoReplyProductContext): Record<string, unknown> 
     wantCount: product.wantCount,
     collectCount: product.collectCount,
     priceMinor: product.priceMinor,
-    knowledgeBase: trimField(product.knowledgeBase, 800),
+    knowledgeBase: view === 'catalog' ? trimField(product.knowledgeBase, 800) : formatProductKnowledgeBase(product.knowledgeBase),
     defaultReplyTemplate: trimField(product.defaultReplyTemplate, 300),
     status: product.status,
   };

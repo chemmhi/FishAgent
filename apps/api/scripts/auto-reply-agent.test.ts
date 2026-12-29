@@ -304,6 +304,48 @@ test('agent prompt explicitly carries every pending buyer message into one reply
   assert.match(prompt, /第二个待处理问题/);
 });
 
+async function knowledgeBaseInputs(knowledgeBase: string) {
+  const product = {
+    id: 'product-1', externalProductRef: 'item-1', title: '笔记本', knowledgeBase,
+    description: '物'.repeat(800) + '商品描述越界', priceMinor: 100_000, status: 'published',
+  };
+  const client: ModelClient = {
+    supportsStructuredOutput: true,
+    complete: async ({ messages }) => {
+      if (!messages.some(message => message.role === 'tool')) {
+        return { content: '', model: 'test', toolCalls: ['get_product_info', 'list_shop_products'].map(name =>
+          ({ id: name, type: 'function' as const, function: { name, arguments: '{}' } })) };
+      }
+      inputs.prompt = contentText(messages.find(m => m.role === 'user')?.content);
+      inputs.detail = contentText(messages.find(m => m.role === 'tool' && m.name === 'get_product_info')?.content);
+      inputs.catalog = contentText(messages.find(m => m.role === 'tool' && m.name === 'list_shop_products')?.content);
+      return { content: replyPayload('已核对商品信息。'), model: 'test' };
+    },
+  };
+  const inputs = { prompt: '', detail: '', catalog: '' };
+  const store = { listAutoReplyProducts: async () => ({ items: [product, { ...product, title: '另一款' }], total: 2 }) } as unknown as Store;
+  const agent = new ToolCallingAutoReplyAgent(store, client, resolveAutoReplyAgentConfig({}));
+  await agent.generate({ adminId: 'admin-1', context: context({ product }), classification });
+  return inputs;
+}
+
+test('agent knowledge base: a pickup fact ending at character 5000 reaches prompt and product lookup', async () => {
+  const { prompt, detail, catalog } = await knowledgeBaseInputs('甲'.repeat(4995) + '城西可自提');
+  for (const [path, text] of Object.entries({ prompt, detail })) {
+    assert.ok(text.includes('城西可自提'), `${path} lost the pickup fact`);
+    assert.ok(!text.includes('商品描述越界'), `${path} expanded the description limit`);
+  }
+  assert.ok(catalog.includes('另一款') && !catalog.includes('城西可自提'));
+});
+
+test('agent knowledge base: overlong notes are bounded without splitting Unicode characters', async () => {
+  const { prompt, detail } = await knowledgeBaseInputs('乙'.repeat(4998) + '📦甲越界');
+  for (const [path, text] of Object.entries({ prompt, detail })) {
+    assert.ok(text.includes('📦…'), `${path} lost the last complete character or truncation marker`);
+    assert.ok(!text.includes('甲越界'));
+  }
+});
+
 test('agent context does not repeat the current buyer message in the pending list', () => {
   const base = context({
     pendingBuyerMessages: [
