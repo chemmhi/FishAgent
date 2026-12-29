@@ -372,7 +372,7 @@ test('gateway HTTP server exposes /v1/derp-server/* routes with token auth and 4
   }
 });
 
-test('probeStunEndpoint sends RFC 5389 STUN Binding Request and validates matching transaction ID', async () => {
+test('probeStunEndpoint sends Tailscale-compatible STUN Binding Request (SOFTWARE + FINGERPRINT) and validates matching transaction ID', async () => {
   const server = dgram.createSocket('udp4');
   let receivedReq;
   server.on('message', (msg, rinfo) => {
@@ -389,9 +389,13 @@ test('probeStunEndpoint sends RFC 5389 STUN Binding Request and validates matchi
   try {
     const res = await probeStunEndpoint({ host: '127.0.0.1', port, timeoutMs: 1_500 });
     assert.equal(res.reachable, true);
-    assert.equal(receivedReq.length, 20);
+    assert.equal(receivedReq.length, 40);
     assert.equal(receivedReq.readUInt16BE(0), 0x0001);
+    assert.equal(receivedReq.readUInt16BE(2), 20);
     assert.equal(receivedReq.readUInt32BE(4), 0x2112a442);
+    assert.equal(receivedReq.readUInt16BE(20), 0x8022); // SOFTWARE
+    assert.equal(receivedReq.subarray(24, 32).toString('ascii'), 'tailnode');
+    assert.equal(receivedReq.readUInt16BE(32), 0x8028); // FINGERPRINT
   } finally {
     server.close();
   }
