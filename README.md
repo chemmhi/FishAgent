@@ -407,3 +407,4 @@ FishAgent/
 
 - **开源协议**：FishAgent 采用 **AGPL-3.0-only** 许可证发布，详见 [LICENSE](LICENSE) 与 [第三方声明](apps/api/THIRD_PARTY_NOTICES.md)。
 - **友情链接**：[Linux Do](https://linux.do/)
+- **作者更多独立产品**：[Chemmhi Product Universe](https://chemmhi.github.io/)（[全部产品](https://chemmhi.github.io/products/) · [研发笔记](https://chemmhi.github.io/notes/)）
